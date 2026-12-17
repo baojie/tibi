@@ -1,4 +1,4 @@
-# tibi API 0.1.5
+# tibi API 0.2.0
 
 <!-- Generated from api/openapi.yaml by `go run ./tools/apidoc`. Do not edit. -->
 
@@ -13,11 +13,17 @@ against it.
 scopes: `upload` (upload, list, search, view metadata, change metadata),
 `delete`, `read_private` (see private items) and `admin` (all of them).
 
-**Private items** are visible through this API only to tokens with
-`read_private` and to the token that uploaded them; to any other token
-they do not exist (404, absent from lists and search, hidden inside
-collections). Their public URLs need a `read_private` token or a signed
-share link. So a token kept on a
+**Users.** Every token belongs to a user, and this API shows and changes
+only what that user's tokens uploaded: anything else answers like an ID
+that does not exist (404, absent from lists and search). `admin` tokens
+may use any ID; their lists still show their own user's items unless
+asked for everybody's with `all=1`. Links are for anyone: a public URL
+of an unlisted item needs no token.
+
+**Private items** are visible through this API only to their user's
+tokens with `read_private` and to the token that uploaded them; to any
+other token they do not exist. Their public URLs need a `read_private`
+token of the same user or a signed share link. So a token kept on a
 phone or in a browser extension with just `upload` cannot read the
 owner's private items if it leaks.
 
@@ -34,7 +40,7 @@ an API token in the browser's local storage and call this API.
 or the whole instance used up its daily bandwidth allowance; view pages
 stay available and explain. With `allowed_referers` set, images, video
 and audio embedded by other sites answer `403`. Uploads beyond a
-token's quota answer `413`.
+user's or a token's quota answer `413`.
 
 **Public URLs** (not part of this API) are fixed forever:
 `/{id}` view page, `/{id}.{ext}` raw bytes for embedding, `/{id}/raw`,
@@ -96,10 +102,11 @@ and the content. The view page decrypts in the browser.
 
 **List items, newest first**
 
-Live items (not deleted or expired), including private ones. Requires scope `upload`.
+Your user's live items (not deleted or expired), including private ones the token may see. Requires scope `upload`.
 
 | parameter | in | type | description |
 |---|---|---|---|
+| `all` | query | string | `1`: everybody's, not only your user's. Requires scope `admin` (`403` without). |
 | `limit` | query | integer |  |
 | `cursor` | query | string | The `next_cursor` of the previous page. |
 | `kind` | query | [Kind](#schema-kind) |  |
@@ -110,7 +117,7 @@ Live items (not deleted or expired), including private ones. Requires scope `upl
 |---|---|---|
 | 200 | A page of items. | `application/json` [ItemPage](#schema-itempage) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
@@ -153,13 +160,13 @@ kept. Identical content is stored once.
 | `lang` | query | string | Highlighting language (name, alias or extension, e.g. `python`, `py`); inferred when omitted; unknown names are rejected. |
 | `keep_meta` | query | string | Keep image metadata (EXIF, GPS, XMP). |
 | `expires` | query | string | Lifetime, e.g. `10m`, `1h`, `7d`, `30d`, or `never`. Default is the server's `default_expires`. |
-| `visibility` | query | string | `private` items are served only to tokens with `read_private`. |
-| `slug` | query | string | Short link `/s/{slug}`: 3–64 characters of `a-z`, `0-9` and `-`, not a reserved word. Moves from any item that had it. Single-file uploads only. |
-| `burn_after_read` | query | string | Delete the item when it is first revealed by a visitor without a `read_private` token. |
+| `visibility` | query | string | `private` items are served only to the owner's tokens with `read_private`. |
+| `slug` | query | string | Short link `/s/{slug}`: 3–64 characters of `a-z`, `0-9` and `-`, not a reserved word. Moves from any item of yours that had it; `400` while another user's item has it. Single-file uploads only. |
+| `burn_after_read` | query | string | Delete the item when it is first revealed by a visitor without a `read_private` token of the owner. |
 | `source` | query | string | Client tag, e.g. `cli`, `chrome`, `adseen`. |
-| `source_url` | query | string (uri) | Where the content came from (an image's address, the page a text was taken from): an http(s) URL. Returned only to the uploading token and `read_private` tokens; never on public pages. |
+| `source_url` | query | string (uri) | Where the content came from (an image's address, the page a text was taken from): an http(s) URL. Returned only to the uploading token and its user's `read_private` tokens; never on public pages. |
 | `meta` | query | string | Client metadata (a JSON object as text). |
-| `collection` | query | string | `new` puts all uploaded files into a new collection, in order; a collection ID appends them to it. The response is then a CollectionUpload. Not allowed with `burn_after_read`. |
+| `collection` | query | string | `new` puts all uploaded files into a new collection, in order; the ID of one of your collections appends them to it. The response is then a CollectionUpload. Not allowed with `burn_after_read`. |
 | `collection_title` | query | string | Title of the new collection (with `collection=new`). |
 
 Request body: `application/octet-stream` (string (binary)), `multipart/form-data` (object)
@@ -168,9 +175,9 @@ Request body: `application/octet-stream` (string (binary)), `multipart/form-data
 |---|---|---|
 | 201 | Created. An Item for one file, an array of Items for several, or a CollectionUpload when `collection` is set. | `application/json` [Item](#schema-item) or array of [Item](#schema-item) or [CollectionUpload](#schema-collectionupload) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
-| 413 | The upload exceeds `max_upload_bytes`, or the token's upload quota (`message` gives the numbers). | `application/json` [Error](#schema-error) |
+| 413 | The upload exceeds `max_upload_bytes`, or the user's or token's upload quota (`message` gives the numbers). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
 <a id="get-api-v1-items-id"></a>
@@ -178,7 +185,7 @@ Request body: `application/octet-stream` (string (binary)), `multipart/form-data
 
 **Item metadata**
 
-Any visibility. Requires scope `upload`.
+Any visibility, your user's items only. Requires scope `upload`.
 
 | parameter | in | type | description |
 |---|---|---|---|
@@ -187,7 +194,7 @@ Any visibility. Requires scope `upload`.
 | status | meaning | body |
 |---|---|---|
 | 200 | The item. | `application/json` [Item](#schema-item) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -199,7 +206,8 @@ Any visibility. Requires scope `upload`.
 
 Content is immutable. Only these fields can be set: `title`, `lang`
 (text items), `visibility`, `expires` (relative to now, or `never`)
-and `slug` (an empty string removes it). Any other field is
+and `slug` (an empty string removes it; one that another user's item
+has is refused). Any other field is
 rejected. Requires scope `upload`; making the item expire sooner
 than it would (including giving a never-expiring item an expiry)
 deletes it early, so that also requires scope `delete`.
@@ -214,7 +222,7 @@ Request body: `application/json` (object)
 |---|---|---|
 | 200 | The updated item. | `application/json` [Item](#schema-item) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -233,7 +241,7 @@ The item returns 404 at once and is purged after a day. Requires scope `delete`.
 | status | meaning | body |
 |---|---|---|
 | 204 | Deleted. | — |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -246,7 +254,9 @@ The item returns 404 at once and is purged after a day. Requires scope `delete`.
 The request body is the new content, as in a raw-body upload. The
 new item gets `forked_from` = the original's ID; the original is
 unchanged. `title`, `filename`, `lang` and `visibility` default to
-the original's; forks of text stay text. Requires scope `upload`.
+the original's; forks of text stay text. The original may be another
+user's if its link is open to anyone (unlisted, not burn-after-read).
+Requires scope `upload`.
 
 | parameter | in | type | description |
 |---|---|---|---|
@@ -264,10 +274,10 @@ Request body: `application/octet-stream` (string (binary))
 |---|---|---|
 | 201 | The new item. | `application/json` [Item](#schema-item) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
-| 413 | The upload exceeds `max_upload_bytes`, or the token's upload quota (`message` gives the numbers). | `application/json` [Error](#schema-error) |
+| 413 | The upload exceeds `max_upload_bytes`, or the user's or token's upload quota (`message` gives the numbers). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
 <a id="post-api-v1-items-id-share-link"></a>
@@ -290,7 +300,7 @@ never outlives the item. Requires scope `upload`.
 |---|---|---|
 | 200 | The signed URL. | `application/json` [ShareLink](#schema-sharelink) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -300,7 +310,7 @@ never outlives the item. Requires scope `upload`.
 
 **Full-text search**
 
-Finds live items whose title, filename or text contain **every**
+Finds your user's live items whose title, filename or text contain **every**
 word of `q`, newest first. Words of three or more characters match
 anywhere, including inside identifiers (`Upload` finds
 `handleUpload`); shorter words match word starts. Chinese, Japanese
@@ -311,6 +321,7 @@ scope `upload`.
 | parameter | in | type | description |
 |---|---|---|---|
 | `q` | query, required | string |  |
+| `all` | query | string | `1`: everybody's, not only your user's. Requires scope `admin` (`403` without). |
 | `kind` | query | [Kind](#schema-kind) |  |
 | `limit` | query | integer |  |
 | `cursor` | query | string | The `next_cursor` of the previous page. |
@@ -319,7 +330,7 @@ scope `upload`.
 |---|---|---|
 | 200 | A page of matches. | `application/json` [SearchPage](#schema-searchpage) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
@@ -328,10 +339,11 @@ scope `upload`.
 
 **List collections, newest first**
 
-Requires scope `upload`.
+Your user's collections. Requires scope `upload`.
 
 | parameter | in | type | description |
 |---|---|---|---|
+| `all` | query | string | `1`: everybody's, not only your user's. Requires scope `admin` (`403` without). |
 | `limit` | query | integer |  |
 | `cursor` | query | string | The `next_cursor` of the previous page. |
 
@@ -339,7 +351,7 @@ Requires scope `upload`.
 |---|---|---|
 | 200 | A page of collections (without their items). | `application/json` [CollectionPage](#schema-collectionpage) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
@@ -348,7 +360,7 @@ Requires scope `upload`.
 
 **Create a collection**
 
-Optionally gathers existing items, in the given order (items already in another collection are rejected). Requires scope `upload`.
+Optionally gathers existing items of yours, in the given order (items already in another collection are rejected). Requires scope `upload`.
 
 Request body: `application/json` (object)
 
@@ -356,7 +368,7 @@ Request body: `application/json` (object)
 |---|---|---|
 | 201 | The collection, with its items. | `application/json` [Collection](#schema-collection) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
@@ -374,7 +386,7 @@ Requires scope `upload`.
 | status | meaning | body |
 |---|---|---|
 | 200 | The collection, with its live items in order. | `application/json` [Collection](#schema-collection) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -396,7 +408,7 @@ Request body: `application/json` (object)
 |---|---|---|
 | 200 | The updated collection, with its items. | `application/json` [Collection](#schema-collection) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -415,7 +427,7 @@ The collection and every item in it are deleted (purged after a day). Requires s
 | status | meaning | body |
 |---|---|---|
 | 204 | Deleted. | — |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
@@ -441,7 +453,7 @@ Storage, item counts, traffic and the most-served items. Requires scope `admin`.
 | status | meaning | body |
 |---|---|---|
 | 200 | Statistics. | `application/json` [Stats](#schema-stats) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
@@ -464,9 +476,9 @@ plain text.
 |---|---|---|
 | 201 | Created; see the Location header. | — |
 | 400 | Bad Upload-Length or metadata (text/plain). | — |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
-| 413 | Larger than max_resumable_bytes or the token's quota (text/plain). | — |
+| 413 | Larger than max_resumable_bytes or what the user's or token's quota leaves (text/plain). | — |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
 <a id="patch-api-v1-uploads-id"></a>
@@ -519,7 +531,7 @@ Requires scope `upload` and the token that created the upload.
 |---|---|---|
 | 200 | The item. | `application/json` [Item](#schema-item) |
 | 400 | The request is invalid; `message` says why. | `application/json` [Error](#schema-error) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 403 | The token lacks the required scope. | `application/json` [Error](#schema-error) |
 | 404 | No such item (or it was deleted or has expired). | `application/json` [Error](#schema-error) |
 | 409 | Not finished yet; `message` says how many bytes arrived. | `application/json` [Error](#schema-error) |
@@ -534,8 +546,8 @@ Any valid token may call this; clients use it to verify a login.
 
 | status | meaning | body |
 |---|---|---|
-| 200 | The token's name, scopes and quota. | `application/json` [Whoami](#schema-whoami) |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 200 | The token's name, scopes and quota, and its user. | `application/json` [Whoami](#schema-whoami) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 | 429 | The token made too many requests (`rate_limit` per minute, bursts of `rate_burst`); retry after `Retry-After` seconds. | `application/json` [Error](#schema-error) |
 
 <a id="get-healthz"></a>
@@ -563,7 +575,7 @@ an `admin` token, or from the same machine on a direct connection
 | status | meaning | body |
 |---|---|---|
 | 200 | Metrics. | `text/plain` string |
-| 401 | The token is missing, invalid or revoked. | `application/json` [Error](#schema-error) |
+| 401 | The token is missing, invalid or revoked, or its user is disabled. | `application/json` [Error](#schema-error) |
 
 ## Schemas
 
@@ -580,6 +592,7 @@ an `admin` token, or from the same machine on a direct connection
 | `visibility` | string | yes | One of: `unlisted`, `private`. |
 | `items` | array of [Item](#schema-item) |  | Present when a single collection is returned. |
 | `title` | string |  |  |
+| `user` | string |  | Name of the user it belongs to. Only for `admin` tokens. |
 
 <a id="schema-collectionpage"></a>
 ### CollectionPage
@@ -636,9 +649,10 @@ an `admin` token, or from the same machine on a direct connection
 | `slug` | string |  |  |
 | `slug_url` | string (uri) |  |  |
 | `source` | string |  |  |
-| `source_url` | string (uri) |  | Where it came from (see the upload option). Only for the token that uploaded it and `read_private` tokens. |
+| `source_url` | string (uri) |  | Where it came from (see the upload option). Only for the token that uploaded it and its user's `read_private` tokens. |
 | `thumbnail_url` | string (uri) |  | Images: 400px-wide WebP thumbnail, made on first request (404 when none can be made, e.g. a decompression bomb). |
 | `title` | string |  |  |
+| `user` | string |  | Name of the user it belongs to. Only for `admin` tokens. |
 | `width` | integer |  | Images: display width (EXIF rotation applied). |
 
 <a id="schema-itempage"></a>
@@ -689,9 +703,10 @@ An Item plus `snippet`, the line of text containing the first query word.
 | `slug_url` | string (uri) |  |  |
 | `snippet` | string |  |  |
 | `source` | string |  |  |
-| `source_url` | string (uri) |  | Where it came from (see the upload option). Only for the token that uploaded it and `read_private` tokens. |
+| `source_url` | string (uri) |  | Where it came from (see the upload option). Only for the token that uploaded it and its user's `read_private` tokens. |
 | `thumbnail_url` | string (uri) |  | Images: 400px-wide WebP thumbnail, made on first request (404 when none can be made, e.g. a decompression bomb). |
 | `title` | string |  |  |
+| `user` | string |  | Name of the user it belongs to. Only for `admin` tokens. |
 | `width` | integer |  | Images: display width (EXIF rotation applied). |
 
 <a id="schema-searchpage"></a>
@@ -722,8 +737,9 @@ An Item plus `snippet`, the line of text containing the first query word.
 | `items_by_kind` | object | yes | Live items per kind, e.g. `{"image": 12}`. |
 | `logical_bytes` | integer | yes | Total size of live items. |
 | `storage_bytes` | integer | yes | Bytes of distinct stored blobs (identical content is stored once). |
-| `tokens` | integer | yes | Active (not revoked) tokens. |
+| `tokens` | integer | yes | Active tokens (not revoked; user not disabled). |
 | `top_items` | array of object | yes |  |
+| `users` | integer | yes | Users that are not disabled. |
 
 <a id="schema-whoami"></a>
 ### Whoami
@@ -731,7 +747,10 @@ An Item plus `snippet`, the line of text containing the first query word.
 | field | type | required | description |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `quota_bytes` | integer or null | yes | Upload quota in bytes; null for unlimited. |
+| `quota_bytes` | integer or null | yes | Upload quota of this token alone, in bytes; null for none. |
 | `scopes` | array of string | yes |  |
-| `used_bytes` | integer | yes | Total size of the live items this token uploaded (what the quota counts). |
+| `used_bytes` | integer | yes | Total size of the live items this token uploaded (what its own quota counts). |
+| `user` | string | yes | Name of the user the token belongs to. |
+| `user_quota_bytes` | integer or null | yes | Upload quota over all tokens of the user; null for unlimited. |
+| `user_used_bytes` | integer | yes | Total size of the live items all tokens of the user uploaded. |
 

@@ -29,8 +29,8 @@ import (
 // Server holds dependencies for the HTTP handlers.
 type Server struct {
 	burned     burnGrants
-	quotaMu    sync.Mutex // guards quotaLocks
-	quotaLocks map[int64]*sync.Mutex
+	quotaMu    sync.Mutex            // guards quotaLocks
+	quotaLocks map[int64]*sync.Mutex // by user ID
 	limiter    *rateLimiter
 	cfg        config.Server
 	store      *store.Store

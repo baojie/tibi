@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set at build time via -ldflags "-X tibi/internal/app.Version=...".
-var Version = "0.1.5"
+var Version = "0.2.0"
 
 // Instance is an opened data directory.
 type Instance struct {
@@ -123,6 +123,9 @@ func Serve(args []string, stderr io.Writer) error {
 	} else if n > 0 {
 		log.Info("indexed existing items for search", "items", n)
 	}
+	if err := WarnTokensWithoutUser(context.Background(), in.Store, log); err != nil {
+		return err
+	}
 	h, err := server.New(cfg, in.Store, in.Blobs, in.Tmp, log)
 	if err != nil {
 		return err
@@ -174,14 +177,25 @@ func Serve(args []string, stderr io.Writer) error {
 }
 
 const adminUsage = `usage:
-  tibi admin token create --name N --scopes upload,delete,read_private [--quota 10GiB]
+  tibi admin user add NAME [--quota 10GiB]
+  tibi admin user list
+  tibi admin user quota NAME SIZE|none
+  tibi admin user disable NAME  all of the user's tokens stop working at once;
+                                nothing is deleted
+  tibi admin user enable NAME
+  tibi admin token create --name N --scopes upload,delete,read_private
+                          [--user NAME] [--quota 10GiB]
+                                --user is required once there are several users
   tibi admin token list
+  tibi admin token assign N --user NAME
+                                give a token without a user (created by a
+                                version from before users) to a user
   tibi admin token revoke N
   tibi admin gc [--orphans]     remove expired/deleted items and unused blobs now;
                                 --orphans also scans storage for unreferenced blobs
   tibi admin stats              storage, items, traffic, most-served items
   tibi admin export --out FILE.tar.zst
-                                all live items, collections, tokens and blobs
+                                all live items, collections, users, tokens and blobs
   tibi admin import FILE.tar.zst
                                 restore an export into an empty instance
   tibi admin blobs migrate --to s3|fs [--workers 8]
@@ -207,6 +221,9 @@ func Admin(args []string, stdout, stderr io.Writer) error {
 			return adminImport(args[1:], stdout, stderr)
 		}
 	}
+	if len(args) >= 2 && args[0] == "user" {
+		return adminUser(args[1], args[2:], stdout, stderr)
+	}
 	if len(args) < 2 || args[0] != "token" {
 		fmt.Fprint(stderr, adminUsage)
 		return errors.New("unknown admin command")
@@ -217,7 +234,8 @@ func Admin(args []string, stdout, stderr io.Writer) error {
 	cfgPath := configFlag(fs)
 	name := fs.String("name", "", "token name")
 	scopes := fs.String("scopes", "upload", "comma-separated scopes: upload,read_private,delete,admin")
-	quota := fs.String("quota", "", "upload quota, e.g. 10GiB (default unlimited)")
+	user := fs.String("user", "", "user the token belongs to")
+	quota := fs.String("quota", "", "upload quota of this token alone, e.g. 10GiB (default: only the user's)")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
@@ -238,20 +256,20 @@ func Admin(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var q *int64
-		if *quota != "" {
-			n, err := units.ParseBytes(*quota)
-			if err != nil || n <= 0 {
-				return fmt.Errorf("invalid --quota %q", *quota)
-			}
-			q = &n
+		q, err := parseQuota(*quota)
+		if err != nil {
+			return err
 		}
-		secret, _, err := in.Store.CreateToken(ctx, *name, sc, q)
+		u, err := tokenUser(ctx, in.Store, *user)
+		if err != nil {
+			return err
+		}
+		secret, _, err := in.Store.CreateToken(ctx, u.ID, *name, sc, q)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, secret)
-		fmt.Fprintln(stderr, "token created; it is shown only once — store it now")
+		fmt.Fprintln(stderr, "token created for user "+u.Name+"; it is shown only once — store it now")
 		return nil
 	case "list":
 		toks, err := in.Store.ListTokens(ctx)
@@ -259,21 +277,47 @@ func Admin(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tSCOPES\tQUOTA\tCREATED\tLAST USED\tSTATUS")
+		noUser := false
+		fmt.Fprintln(tw, "NAME\tUSER\tSCOPES\tQUOTA\tCREATED\tLAST USED\tSTATUS")
 		for _, t := range toks {
-			quota, last, status := "-", "-", "active"
+			quota, last, status, owner := "-", "-", "active", t.UserName
+			if t.UserID == 0 {
+				owner, status, noUser = "(none)", "unusable: no user", true
+			}
 			if t.QuotaBytes != nil {
 				quota = units.FormatBytes(*t.QuotaBytes)
 			}
 			if t.LastUsedAt != nil {
 				last = fmtTime(*t.LastUsedAt)
 			}
-			if t.RevokedAt != nil {
+			switch {
+			case t.RevokedAt != nil:
 				status = "revoked " + fmtTime(*t.RevokedAt)
+			case t.UserDisabled:
+				status = "user disabled"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.Name, strings.Join(t.Scopes, ","), quota, fmtTime(t.CreatedAt), last, status)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.Name, owner, strings.Join(t.Scopes, ","), quota, fmtTime(t.CreatedAt), last, status)
 		}
-		return tw.Flush()
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if noUser {
+			fmt.Fprintln(stderr, "tokens without a user do not work, and their items are nobody's: tibi admin token assign NAME --user USER")
+		}
+		return nil
+	case "assign":
+		if *user == "" || fs.NArg() != 1 {
+			return errors.New("usage: tibi admin token assign NAME --user USER")
+		}
+		u, err := in.Store.UserByName(ctx, *user)
+		if err != nil {
+			return err
+		}
+		if err := in.Store.AssignToken(ctx, fs.Arg(0), u.ID); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "token %s and everything it uploaded now belong to %s\n", fs.Arg(0), u.Name)
+		return nil
 	case "revoke":
 		n := *name
 		if n == "" && fs.NArg() == 1 {
@@ -428,6 +472,7 @@ func adminStats(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	fmt.Fprintf(tw, "collections:\t%d\n", st.Collections)
+	fmt.Fprintf(tw, "users:\t%d\n", st.Users)
 	fmt.Fprintf(tw, "tokens:\t%d\n", st.Tokens)
 	fmt.Fprintf(tw, "storage used:\t%s (items total %s)\n", units.FormatBytes(st.StorageBytes), units.FormatBytes(st.LogicalBytes))
 	fmt.Fprintf(tw, "served today:\t%s (UTC day; up to 10s behind a running server)\n", units.FormatBytes(today))
@@ -472,7 +517,7 @@ func adminExport(args []string, stdout, stderr io.Writer) error {
 		os.Remove(out)
 		return err
 	}
-	fmt.Fprintf(stdout, "exported %d items, %d collections, %d tokens, %d blobs to %s\n", m.Items, m.Collections, m.Tokens, m.Blobs, out)
+	fmt.Fprintf(stdout, "exported %d items, %d collections, %d users, %d tokens, %d blobs to %s\n", m.Items, m.Collections, m.Users, m.Tokens, m.Blobs, out)
 	fmt.Fprintln(stderr, "the archive holds private items, token hashes and the share-link key: keep it safe")
 	return nil
 }
@@ -495,8 +540,11 @@ func adminImport(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "imported %d items, %d collections, %d tokens (%d already present), %d blobs\n",
-		res.Items, res.Collections, res.Tokens-res.TokensKept, res.TokensKept, res.Blobs)
+	fmt.Fprintf(stdout, "imported %d items, %d collections, %d users, %d tokens (%d already present), %d blobs\n",
+		res.Items, res.Collections, res.Users, res.Tokens-res.TokensKept, res.TokensKept, res.Blobs)
+	if res.TokensNoUser > 0 {
+		fmt.Fprintf(stderr, "%d tokens have no user and do not work: see tibi admin token list, then tibi admin token assign NAME --user USER\n", res.TokensNoUser)
+	}
 	fmt.Fprintln(stderr, "restart the server so it picks up the imported share-link key")
 	return nil
 }

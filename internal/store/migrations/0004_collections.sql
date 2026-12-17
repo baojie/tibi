@@ -1,4 +1,4 @@
--- Albums and multi-file pastes (PLAN A4). IDs share the item namespace.
+-- Albums and multi-file pastes. IDs share the item namespace.
 CREATE TABLE collections (
     id          TEXT PRIMARY KEY,
     title       TEXT,

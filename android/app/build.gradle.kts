@@ -10,8 +10,8 @@ android {
         applicationId = "tibi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 105
-        versionName = "0.1.5"
+        versionCode = 200
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

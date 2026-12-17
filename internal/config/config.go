@@ -149,7 +149,7 @@ func (c *Server) Validate() error {
 }
 
 // checkSecretsPerm refuses a config file that holds S3 credentials while
-// being readable by other users (PLAN A8.11).
+// being readable by other users.
 func checkSecretsPerm(path string, c *Server) error {
 	if c.Storage.S3.AccessKey == "" && c.Storage.S3.SecretKey == "" {
 		return nil

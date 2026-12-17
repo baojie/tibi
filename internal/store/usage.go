@@ -89,6 +89,22 @@ func (s *Store) TokenUsage(ctx context.Context, tokenID int64) (int64, error) {
 	return n.Int64, err
 }
 
+// UserUsage is TokenUsage over all tokens of a user, revoked ones included.
+func (s *Store) UserUsage(ctx context.Context, userID int64) (int64, error) {
+	var n sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT SUM(size) FROM items WHERE token_id IN (SELECT id FROM tokens WHERE user_id = ?)
+		AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, userID, s.Now().Unix()).Scan(&n)
+	return n.Int64, err
+}
+
+// UserPendingUploadBytes is PendingUploadBytes over all tokens of a user.
+func (s *Store) UserPendingUploadBytes(ctx context.Context, userID int64, except string) (int64, error) {
+	var n sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT SUM(size) FROM uploads WHERE token_id IN (SELECT id FROM tokens WHERE user_id = ?) AND id != ?
+		AND (item_id IS NULL OR item_id = '') AND (error IS NULL OR error = '')`, userID, except).Scan(&n)
+	return n.Int64, err
+}
+
 // PendingUploadBytes is the declared size of a token's unfinished resumable
 // uploads (except one), which a quota must count before they complete.
 func (s *Store) PendingUploadBytes(ctx context.Context, tokenID int64, except string) (int64, error) {
@@ -106,6 +122,7 @@ type Stats struct {
 	StorageBytes int64 // distinct blobs referenced by any row
 	BytesServed  int64 // all time, as flushed
 	Collections  int
+	Users        int // not disabled
 	Tokens       int // active
 	Top          []*Item
 }
@@ -142,10 +159,14 @@ func (s *Store) Stats(ctx context.Context, top int) (*Stats, error) {
 	if err := q(&st.Collections, `SELECT COUNT(*) FROM collections WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, now); err != nil {
 		return nil, err
 	}
-	if err := q(&st.Tokens, `SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL`); err != nil {
+	if err := q(&st.Tokens, `SELECT COUNT(*) FROM tokens t JOIN users u ON u.id = t.user_id
+		WHERE t.revoked_at IS NULL AND u.disabled_at IS NULL`); err != nil {
 		return nil, err
 	}
-	trows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE deleted_at IS NULL
+	if err := q(&st.Users, `SELECT COUNT(*) FROM users WHERE disabled_at IS NULL`); err != nil {
+		return nil, err
+	}
+	trows, err := s.db.QueryContext(ctx, `SELECT `+itemSelect("items")+` FROM items WHERE deleted_at IS NULL
 		AND (expires_at IS NULL OR expires_at > ?) AND (bytes_served > 0 OR view_count > 0)
 		ORDER BY bytes_served DESC, view_count DESC LIMIT ?`, now, top)
 	if err != nil {

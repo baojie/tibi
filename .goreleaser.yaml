@@ -34,6 +34,7 @@ archives:
     files:
       - LICENSE
       - README.md
+      - README.zh.md
       - CHANGELOG.md
       - docs/*.md
       - integrations/**/*
@@ -67,6 +68,15 @@ nfpms:
         file_info: { mode: 0640 }
       - src: docs/DEPLOY.md
         dst: /usr/share/doc/tibi/DEPLOY.md
+        file_info: { mode: 0644 }
+      - src: README.md
+        dst: /usr/share/doc/tibi/README.md
+        file_info: { mode: 0644 }
+      - src: README.zh.md
+        dst: /usr/share/doc/tibi/README.zh.md
+        file_info: { mode: 0644 }
+      - src: docs/INSTALL.zh.md
+        dst: /usr/share/doc/tibi/INSTALL.zh.md
         file_info: { mode: 0644 }
       - src: docs/CLIENTS.md
         dst: /usr/share/doc/tibi/CLIENTS.md

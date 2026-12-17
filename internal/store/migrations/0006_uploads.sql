@@ -1,4 +1,4 @@
--- Resumable (tus) uploads in progress or recently finished (PLAN A4).
+-- Resumable (tus) uploads in progress or recently finished.
 CREATE TABLE uploads (
     id          TEXT PRIMARY KEY,        -- tus upload ID
     token_id    INTEGER NOT NULL REFERENCES tokens(id),

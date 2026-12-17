@@ -1,10 +1,12 @@
 // Package backup exports an instance to a .tar.zst archive and imports it
-// into an empty one (PLAN A11), reproducing every URL byte for byte.
+// into an empty one, reproducing every URL byte for byte.
 //
 // Archive layout:
 //
 //	manifest.json             format, versions, counts
-//	tokens.jsonl              one row per line (column → value)
+//	users.jsonl               one row per line (column → value); absent
+//	                          before there were users
+//	tokens.jsonl
 //	collections.jsonl
 //	items.jsonl               live items, in insertion order
 //	blobs/ab/cd/<sha256>      content (as stored)
@@ -27,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -51,6 +54,7 @@ type Manifest struct {
 	CreatedAt     int64  `json:"created_at"`
 	Items         int    `json:"items"`
 	Collections   int    `json:"collections"`
+	Users         int    `json:"users"`
 	Tokens        int    `json:"tokens"`
 	Blobs         int    `json:"blobs"`
 }
@@ -72,6 +76,7 @@ func Export(ctx context.Context, st *store.Store, bs blob.Store, secretKey strin
 		query string
 		count *int
 	}{
+		{"users", `SELECT * FROM users ORDER BY id`, &m.Users},
 		{"tokens", `SELECT * FROM tokens ORDER BY id`, &m.Tokens},
 		{"collections", `SELECT * FROM collections WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY rowid`, &m.Collections},
 		{"items", `SELECT * FROM items WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY rowid`, &m.Items},
@@ -210,7 +215,8 @@ func addBlob(ctx context.Context, tw *tar.Writer, bs blob.Store, key, name strin
 // ImportResult summarizes an import.
 type ImportResult struct {
 	Manifest
-	TokensKept int // tokens that already existed (matched by name)
+	TokensKept   int // tokens that already existed (matched by name)
+	TokensNoUser int // tokens without a user: unusable until assigned to one
 }
 
 // ErrNotEmpty is returned when the target already has items.
@@ -237,6 +243,27 @@ func Import(ctx context.Context, st *store.Store, bs blob.Store, secretKey, tmpD
 	tr := tar.NewReader(zr)
 	tables := map[string][]map[string]any{}
 	gotManifest := false
+	var key []byte
+	checked := false
+	// The tables come first in an archive: if they cannot be imported, say so
+	// before anything is written.
+	check := func() error {
+		if checked {
+			return nil
+		}
+		checked = true
+		var scratch ImportResult
+		err := withTx(ctx, db, func(tx *sql.Tx) error {
+			if err := importTables(ctx, tx, cloneTables(tables), &scratch); err != nil {
+				return err
+			}
+			return errDryRun
+		})
+		if errors.Is(err, errDryRun) {
+			return nil
+		}
+		return err
+	}
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -262,6 +289,9 @@ func Import(ctx context.Context, st *store.Store, bs blob.Store, secretKey, tmpD
 			}
 			tables[strings.TrimSuffix(name, ".jsonl")] = rows
 		case strings.HasPrefix(name, "blobs/"):
+			if err := check(); err != nil {
+				return res, err
+			}
 			key := strings.TrimPrefix(name, "blobs/")
 			if err := putVerified(ctx, bs, key, tr, h.Size, tmpDir); err != nil {
 				return res, err
@@ -270,15 +300,14 @@ func Import(ctx context.Context, st *store.Store, bs blob.Store, secretKey, tmpD
 			if strings.Contains(name, "..") {
 				return res, fmt.Errorf("bad path %q", name)
 			}
+			if err := check(); err != nil {
+				return res, err
+			}
 			if err := bs.Put(ctx, name, tr, h.Size, "image/webp"); err != nil {
 				return res, err
 			}
 		case name == "secret.key" && secretKey != "":
-			b, err := io.ReadAll(io.LimitReader(tr, 4096))
-			if err != nil {
-				return res, err
-			}
-			if err := os.WriteFile(secretKey, b, 0o600); err != nil {
+			if key, err = io.ReadAll(io.LimitReader(tr, 4096)); err != nil {
 				return res, err
 			}
 		}
@@ -286,54 +315,170 @@ func Import(ctx context.Context, st *store.Store, bs blob.Store, secretKey, tmpD
 	if !gotManifest {
 		return res, errors.New("archive has no manifest.json")
 	}
-	err = withTx(ctx, db, func(tx *sql.Tx) error {
-		tokenIDs := map[string]int64{} // old id → new id
-		for _, row := range tables["tokens"] {
-			name := fmt.Sprint(row["name"])
-			var existing int64
-			err := tx.QueryRowContext(ctx, `SELECT id FROM tokens WHERE name = ? OR hash = ?`, name, row["hash"]).Scan(&existing)
-			oldID := fmt.Sprint(row["id"])
-			if err == nil {
-				tokenIDs[oldID] = existing
-				res.TokensKept++
-				continue
-			}
-			delete(row, "id")
-			newID, err := insertRow(ctx, tx, "tokens", row)
-			if err != nil {
-				return fmt.Errorf("token %s: %w", name, err)
-			}
-			tokenIDs[oldID] = newID
-		}
-		remap := func(row map[string]any) {
-			if v, ok := row["token_id"]; ok {
-				if id, ok := tokenIDs[fmt.Sprint(v)]; ok {
-					row["token_id"] = id
-				}
-			}
-		}
-		for _, row := range tables["collections"] {
-			remap(row)
-			if _, err := insertRow(ctx, tx, "collections", row); err != nil {
-				return fmt.Errorf("collection %v: %w", row["id"], err)
-			}
-		}
-		for _, row := range tables["items"] {
-			remap(row)
-			if _, err := insertRow(ctx, tx, "items", row); err != nil {
-				return fmt.Errorf("item %v: %w", row["id"], err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := withTx(ctx, db, func(tx *sql.Tx) error { return importTables(ctx, tx, tables, &res) }); err != nil {
 		return res, err
+	}
+	if len(key) > 0 {
+		if err := os.WriteFile(secretKey, key, 0o600); err != nil {
+			return res, err
+		}
 	}
 	// Search rows are derived data: rebuild them from the content.
 	if _, err := ingest.Backfill(ctx, st, bs); err != nil {
 		return res, fmt.Errorf("search index: %w", err)
 	}
 	return res, nil
+}
+
+var errDryRun = errors.New("dry run")
+
+// cloneTables copies the rows, which importing changes.
+func cloneTables(tables map[string][]map[string]any) map[string][]map[string]any {
+	out := make(map[string][]map[string]any, len(tables))
+	for name, rows := range tables {
+		for _, row := range rows {
+			out[name] = append(out[name], maps.Clone(row))
+		}
+	}
+	return out
+}
+
+// importTables inserts an archive's rows.
+func importTables(ctx context.Context, tx *sql.Tx, tables map[string][]map[string]any, res *ImportResult) error {
+	userIDs, err := importUsers(ctx, tx, tables["users"])
+	if err != nil {
+		return err
+	}
+	tokenIDs := map[string]int64{} // old id → new id
+	for _, row := range tables["tokens"] {
+		name := fmt.Sprint(row["name"])
+		owner, err := tokenOwner(name, row, userIDs)
+		if err != nil {
+			return err
+		}
+		if owner == nil {
+			res.TokensNoUser++
+		}
+		row["user_id"] = owner
+		oldID := fmt.Sprint(row["id"])
+		existing, err := existingToken(ctx, tx, name, row)
+		if err != nil {
+			return err
+		}
+		if existing != 0 {
+			tokenIDs[oldID] = existing
+			res.TokensKept++
+			continue
+		}
+		delete(row, "id")
+		newID, err := insertRow(ctx, tx, "tokens", row)
+		if err != nil {
+			return fmt.Errorf("token %s: %w", name, err)
+		}
+		tokenIDs[oldID] = newID
+	}
+	remap := func(row map[string]any) {
+		if v, ok := row["token_id"]; ok {
+			if id, ok := tokenIDs[fmt.Sprint(v)]; ok {
+				row["token_id"] = id
+			}
+		}
+	}
+	for _, row := range tables["collections"] {
+		remap(row)
+		if _, err := insertRow(ctx, tx, "collections", row); err != nil {
+			return fmt.Errorf("collection %v: %w", row["id"], err)
+		}
+	}
+	for _, row := range tables["items"] {
+		remap(row)
+		if _, err := insertRow(ctx, tx, "items", row); err != nil {
+			return fmt.Errorf("item %v: %w", row["id"], err)
+		}
+	}
+	return nil
+}
+
+// importUsers creates the archive's users, or updates those of the same name
+// (every instance starts with one), and maps their old IDs to the new ones.
+// It returns nil for an archive from before there were users.
+func importUsers(ctx context.Context, tx *sql.Tx, rows []map[string]any) (map[string]int64, error) {
+	if rows == nil {
+		return nil, nil
+	}
+	ids := map[string]int64{}
+	for _, row := range rows {
+		name, oldID := fmt.Sprint(row["name"]), fmt.Sprint(row["id"])
+		var id int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE name = ?`, name).Scan(&id)
+		switch {
+		case err == nil:
+			_, err = tx.ExecContext(ctx, `UPDATE users SET quota_bytes = ?, created_at = ?, disabled_at = ? WHERE id = ?`,
+				sqlValue(row["quota_bytes"]), sqlValue(row["created_at"]), sqlValue(row["disabled_at"]), id)
+		case errors.Is(err, sql.ErrNoRows):
+			delete(row, "id")
+			id, err = insertRow(ctx, tx, "users", row)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("user %s: %w", name, err)
+		}
+		ids[oldID] = id
+	}
+	return ids, nil
+}
+
+// tokenOwner returns the user ID an archived token gets here, nil for none.
+//
+// An archive without users is from before there were any, and then everything
+// is the initial user's — unless its tokens name users all the same: a
+// server from before users exported a database that already had them. Which
+// user is which is then lost, and giving all tokens to the initial user
+// would open its items to the others.
+func tokenOwner(name string, row map[string]any, userIDs map[string]int64) (any, error) {
+	old, known := row["user_id"]
+	switch {
+	case !known && userIDs == nil:
+		return int64(store.InitialUserID), nil
+	case old == nil:
+		return nil, nil // not guessed: see tibi admin token assign
+	case userIDs == nil && fmt.Sprint(old) == fmt.Sprint(store.InitialUserID):
+		return int64(store.InitialUserID), nil
+	case userIDs == nil:
+		return nil, fmt.Errorf("token %s belongs to another user (number %v), but the archive does not say who: "+
+			"it was exported by a version without users from a database that has them; export it again with this version", name, old)
+	}
+	id, ok := userIDs[fmt.Sprint(old)]
+	if !ok {
+		return nil, fmt.Errorf("token %s: the archive has no user %v", name, old)
+	}
+	return id, nil
+}
+
+// existingToken finds the target's token that stands for an archived one
+// (same name or secret), 0 if there is none. It must be the same user's: the
+// archived token's items go to it.
+func existingToken(ctx context.Context, tx *sql.Tx, name string, row map[string]any) (int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, user_id IS ? FROM tokens WHERE name = ? OR hash = ? ORDER BY hash = ? DESC`,
+		row["user_id"], name, row["hash"], row["hash"])
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var found int64
+	for rows.Next() {
+		var id int64
+		var sameUser bool
+		if err := rows.Scan(&id, &sameUser); err != nil {
+			return 0, err
+		}
+		if !sameUser {
+			return 0, fmt.Errorf("token %s: this instance already has it under another user; import into a fresh instance", name)
+		}
+		if found == 0 {
+			found = id
+		}
+	}
+	return found, rows.Err()
 }
 
 func readRows(r io.Reader) ([]map[string]any, error) {
@@ -390,22 +535,28 @@ func insertRow(ctx context.Context, tx *sql.Tx, table string, row map[string]any
 		if !ok {
 			continue
 		}
-		if num, ok := v.(json.Number); ok {
-			if i, err := num.Int64(); err == nil {
-				v = i
-			} else {
-				v, _ = num.Float64()
-			}
-		}
 		names = append(names, c)
 		marks = append(marks, "?")
-		args = append(args, v)
+		args = append(args, sqlValue(v))
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (`+strings.Join(names, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// sqlValue turns a decoded JSON value into one for SQLite.
+func sqlValue(v any) any {
+	num, ok := v.(json.Number)
+	if !ok {
+		return v
+	}
+	if i, err := num.Int64(); err == nil {
+		return i
+	}
+	f, _ := num.Float64()
+	return f
 }
 
 func tableColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {

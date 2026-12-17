@@ -12,7 +12,7 @@ import (
 // ErrNotFound is returned by Open when the key does not exist.
 var ErrNotFound = errors.New("blob: not found")
 
-// Store is a content-addressed blob store (see PLAN A7).
+// Store is a content-addressed blob store.
 type Store interface {
 	Put(ctx context.Context, key string, r io.Reader, size int64, mime string) error
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, error)

@@ -3,6 +3,7 @@
 Installing, configuring and running a tibi server: storage on local disk or
 S3-compatible object storage (AWS S3, Backblaze B2, MinIO, …), limits and
 cost control, monitoring, backups and HEIC support.
+中文分步安装指南：[INSTALL.zh.md](INSTALL.zh.md)。
 
 ## Installing
 
@@ -144,6 +145,27 @@ wrong endpoint, bucket or key shows up immediately.
 | Backblaze B2 | `s3.<region>.backblazeb2.com` (shown on the bucket page) | e.g. `us-west-004` | use an *application key* limited to the bucket |
 | Cloudflare R2 | `<account-id>.r2.cloudflarestorage.com` | `auto` | |
 | MinIO / versitygw / SeaweedFS | `http://host:port` | `us-east-1` | `use_path_style = true` |
+| Alibaba Cloud OSS | `s3.oss-<region>.aliyuncs.com` | e.g. `cn-hangzhou` | **not tested**, see below |
+
+tibi's test suite has been run against Backblaze B2, MinIO and versitygw.
+AWS S3 and Cloudflare R2 speak the same API but have not been tried.
+
+#### Alibaba Cloud OSS (not tested)
+
+Nobody has run tibi on OSS yet; this comes from its
+[S3 compatibility notes](https://www.alibabacloud.com/help/en/oss/developer-reference/compatibility-with-amazon-s3)
+and tibi's code. If you try it, start with an empty bucket and tell us.
+
+- Use the S3 endpoint, `s3.oss-cn-hangzhou.aliyuncs.com` (on a server in the
+  same region `s3.oss-cn-hangzhou-internal.aliyuncs.com`), not
+  `oss-cn-hangzhou.aliyuncs.com`, and always HTTPS: OSS does not accept the
+  chunked signatures used over plain HTTP.
+- Keep `use_path_style = false`: OSS only takes the bucket in the host name.
+- Leave versioning off for the bucket. OSS does not document listing versions
+  through the S3 API, so tibi might not remove old versions.
+- Accounts opened since 2025-03-20 may not reach objects in mainland China
+  regions through the public `aliyuncs.com` address, only through a domain
+  of their own bound to the bucket, which tibi does not support yet.
 
 #### Versioned buckets (Backblaze B2 default)
 
@@ -205,6 +227,61 @@ pass now; `tibi admin gc --orphans` also scans the store for blobs with no
 database row (left by a crash between storing a blob and recording it) and
 deletes those older than an hour.
 
+## Several users
+
+An instance starts with one user, `owner`. Add a user for each person you
+want to share the instance with, and give them their own tokens:
+
+```sh
+tibi admin user add bob --quota 20GiB
+tibi admin token create --user bob --name bob-phone --scopes upload
+tibi admin token create --user bob --name bob-laptop --scopes upload,delete,read_private
+tibi admin user list                  # tokens, items, space used, quota
+tibi admin user disable bob           # all of Bob's tokens stop working at once
+tibi admin user enable bob
+```
+
+Users do not see, change or delete each other's things through the API, the
+web pages or the clients; links work for anyone, as always. Token names are
+unique on the instance. Once there is a second user, `token create` insists
+on `--user`. Keep the `admin` scope to yourself: such a token can use any
+user's items by ID, and list everybody's with `all=1`. There is no sign-up
+and no web login.
+
+Where two users meet:
+
+- Anyone can fork an item its link opens to them (not private, not
+  burn-after-read); the fork belongs to them and counts against their quota.
+- Nobody can put another user's item into a collection, or upload into
+  another user's collection, not even with an `admin` token.
+- A custom short link in use by another user's item is refused, not moved.
+- The same file uploaded by two users is stored once, but counts in full for
+  each.
+
+**Upgrading from 0.1.x.** The first start migrates the database: all
+existing tokens, items and collections belong to `owner`, and the tokens
+keep working. Copy `tibi.db` first.
+
+**Rolling back** to 0.1.x works on the migrated database, but 0.1.x knows no
+users:
+
+- First revoke every token that is not your own (`tibi admin token revoke
+  NAME`), or those users will see your items; disabled users' tokens work
+  again, too.
+- Tokens you create with 0.1.x have no user. After upgrading again they
+  answer `401` and nobody can list what they uploaded, though its links
+  work. The server logs a warning at start, `tibi admin token list` marks
+  them `(none)`, and this gives the token and all its items to a user:
+
+  ```sh
+  tibi admin token assign NAME --user USER
+  ```
+- An archive exported by 0.1.x from such a database lacks the users. It
+  imports as long as all its tokens are `owner`'s or have no user (assign
+  those afterwards). If it has another user's token, even a revoked one,
+  the import is refused, since it cannot tell whose it is: export again
+  with 0.2 or later.
+
 ## Limits and cost control
 
 ```toml
@@ -227,10 +304,11 @@ rate_burst = 200
   a `Referer` (direct visits, chat apps, most apps) and tibi's own pages
   are always allowed. This applies to `/dl` of media too (it can be
   embedded as well); text and other files are not affected.
-- **Per-token quota.** `tibi admin token create … --quota 10GiB` limits the
-  total size of a token's live items; uploads beyond it answer `413` with
-  the numbers. Unfinished resumable uploads count as used. `whoami` reports
-  `used_bytes`.
+- **Quotas.** `tibi admin user quota NAME 10GiB` limits the total size of a
+  user's live items over all its tokens; uploads beyond it answer `413`
+  with the numbers. Unfinished resumable uploads count as used.
+  `tibi admin token create … --quota 1GiB` limits one token further.
+  `whoami` reports both (`user_used_bytes`, `used_bytes`).
 - **Rate limit.** Each token may make `rate_limit` API requests per minute
   in bursts of `rate_burst`; beyond that, `429` with `Retry-After`. Public
   pages and raw URLs are not limited by tibi: limit them per client IP in
@@ -303,11 +381,14 @@ S3/B2 are already off the machine; blobs on local disk need their own copy
 (e.g. `restic` or `rsync` of `data_dir/blobs`).
 
 **Full export.** `tibi admin export --out tibi-export.tar.zst` writes every
-live item with its metadata, the collections, the tokens (hashed) and the
+live item with its metadata, the collections, the users, the tokens (hashed) and the
 share-link key into one archive; `tibi admin import tibi-export.tar.zst`
 restores it into an **empty** instance (with any storage backend) so that
 every URL — raw bytes, short links, collections, share links — works as
-before. Restart the server after an import. The archive contains private
+before. Archives from before 0.2 have no users: everything goes to `owner`
+(after a rollback, see [Several users](#several-users)).
+Do not import a newer archive with 0.1.x, which would merge all users.
+Restart the server after an import. The archive contains private
 content: store it like the database.
 
 ## HEIC photos (iPhone, many Android phones)

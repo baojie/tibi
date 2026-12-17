@@ -1,4 +1,4 @@
-// Generated from api/openapi.yaml (tibi API 0.1.5) by `go run ./tools/apidoc -js`. Do not edit.
+// Generated from api/openapi.yaml (tibi API 0.2.0) by `go run ./tools/apidoc -js`. Do not edit.
 
 /**
  * @typedef {Object} Collection
@@ -9,6 +9,7 @@
  * @property {Array<Item>} [items] - Present when a single collection is returned.
  * @property {string} [title]
  * @property {string} url - The collection page, `/c/{id}`.
+ * @property {string} [user] - Name of the user it belongs to. Only for `admin` tokens.
  * @property {"unlisted"|"private"} visibility
  */
 
@@ -55,10 +56,11 @@
  * @property {string} [slug]
  * @property {string} [slug_url]
  * @property {string} [source]
- * @property {string} [source_url] - Where it came from (see the upload option). Only for the token that uploaded it and `read_private` tokens.
+ * @property {string} [source_url] - Where it came from (see the upload option). Only for the token that uploaded it and its user's `read_private` tokens.
  * @property {string} [thumbnail_url] - Images: 400px-wide WebP thumbnail, made on first request (404 when none can be made, e.g. a decompression bomb).
  * @property {string} [title]
  * @property {string} url - View page.
+ * @property {string} [user] - Name of the user it belongs to. Only for `admin` tokens.
  * @property {number} view_count
  * @property {"unlisted"|"private"} visibility
  * @property {number} [width] - Images: display width (EXIF rotation applied).
@@ -99,10 +101,11 @@
  * @property {string} [slug_url]
  * @property {string} [snippet]
  * @property {string} [source]
- * @property {string} [source_url] - Where it came from (see the upload option). Only for the token that uploaded it and `read_private` tokens.
+ * @property {string} [source_url] - Where it came from (see the upload option). Only for the token that uploaded it and its user's `read_private` tokens.
  * @property {string} [thumbnail_url] - Images: 400px-wide WebP thumbnail, made on first request (404 when none can be made, e.g. a decompression bomb).
  * @property {string} [title]
  * @property {string} url - View page.
+ * @property {string} [user] - Name of the user it belongs to. Only for `admin` tokens.
  * @property {number} view_count
  * @property {"unlisted"|"private"} visibility
  * @property {number} [width] - Images: display width (EXIF rotation applied).
@@ -129,16 +132,20 @@
  * @property {Object<string, *>} items_by_kind - Live items per kind, e.g. `{"image": 12}`.
  * @property {number} logical_bytes - Total size of live items.
  * @property {number} storage_bytes - Bytes of distinct stored blobs (identical content is stored once).
- * @property {number} tokens - Active (not revoked) tokens.
+ * @property {number} tokens - Active tokens (not revoked; user not disabled).
  * @property {Array<Object<string, *>>} top_items
+ * @property {number} users - Users that are not disabled.
  */
 
 /**
  * @typedef {Object} Whoami
  * @property {string} name
- * @property {number|null} quota_bytes - Upload quota in bytes; null for unlimited.
+ * @property {number|null} quota_bytes - Upload quota of this token alone, in bytes; null for none.
  * @property {Array<"upload"|"read_private"|"delete"|"admin">} scopes
- * @property {number} used_bytes - Total size of the live items this token uploaded (what the quota counts).
+ * @property {number} used_bytes - Total size of the live items this token uploaded (what its own quota counts).
+ * @property {string} user - Name of the user the token belongs to.
+ * @property {number|null} user_quota_bytes - Upload quota over all tokens of the user; null for unlimited.
+ * @property {number} user_used_bytes - Total size of the live items all tokens of the user uploaded.
  */
 
 /** Operations: method, path (with {params}) and required scope. */

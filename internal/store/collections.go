@@ -17,10 +17,12 @@ type Collection struct {
 	Title      string
 	Visibility string
 	TokenID    int64
+	UserID     int64  // the token's user
+	UserName   string // likewise; both are read, never written
 	CreatedAt  int64
 	ExpiresAt  *int64
 	DeletedAt  *int64
-	ItemCount  int // live items
+	ItemCount  int // live items of its own user (see DeleteCollection)
 
 	seq int64
 }
@@ -50,7 +52,10 @@ func (s *Store) CreateCollection(ctx context.Context, c *Collection) error {
 			if err != nil {
 				return err
 			}
-			c.seq, err = res.LastInsertId()
+			if c.seq, err = res.LastInsertId(); err != nil {
+				return err
+			}
+			_, _, err = tokenUser(ctx, tx, c.TokenID) // see CreateItem
 			return err
 		})
 		if errors.Is(err, errIDTaken) && attempt < 5 {
@@ -61,17 +66,20 @@ func (s *Store) CreateCollection(ctx context.Context, c *Collection) error {
 }
 
 const collCols = `c.id, c.title, c.visibility, c.token_id, c.created_at, c.expires_at, c.deleted_at,
-	(SELECT COUNT(*) FROM items i WHERE i.collection_id = c.id AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?))`
+	(SELECT COUNT(*) FROM items i WHERE i.collection_id = c.id AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)
+		AND (SELECT user_id FROM tokens WHERE id = i.token_id) IS (SELECT user_id FROM tokens WHERE id = c.token_id)),
+	(SELECT user_id FROM tokens WHERE id = c.token_id),
+	(SELECT u.name FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.id = c.token_id)`
 
 func scanCollection(sc interface{ Scan(...any) error }, extra ...any) (*Collection, error) {
 	var c Collection
-	var title sql.NullString
-	var exp, del sql.NullInt64
-	dest := append([]any{&c.ID, &title, &c.Visibility, &c.TokenID, &c.CreatedAt, &exp, &del, &c.ItemCount}, extra...)
+	var title, user sql.NullString
+	var exp, del, userID sql.NullInt64
+	dest := append([]any{&c.ID, &title, &c.Visibility, &c.TokenID, &c.CreatedAt, &exp, &del, &c.ItemCount, &userID, &user}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return nil, err
 	}
-	c.Title = title.String
+	c.Title, c.UserID, c.UserName = title.String, userID.Int64, user.String
 	if exp.Valid {
 		c.ExpiresAt = &exp.Int64
 	}
@@ -99,7 +107,7 @@ func (s *Store) GetCollection(ctx context.Context, cid string) (*Collection, err
 
 // CollectionItems returns the live items of a collection in order.
 func (s *Store) CollectionItems(ctx context.Context, cid string) ([]*Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+itemSelect("items")+` FROM items
 		WHERE collection_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
 		ORDER BY position, rowid`, cid, s.Now().Unix())
 	if err != nil {
@@ -128,14 +136,14 @@ func (s *Store) NextPosition(ctx context.Context, cid string) (int, error) {
 }
 
 // ListCollections returns live collections, newest first.
-func (s *Store) ListCollections(ctx context.Context, limit int, cursor string, priv PrivateAccess) ([]*Collection, string, error) {
+func (s *Store) ListCollections(ctx context.Context, limit int, cursor string, acc Access) ([]*Collection, string, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	now := s.Now().Unix()
 	q := `SELECT ` + collCols + `, c.rowid FROM collections c WHERE c.deleted_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)`
 	args := []any{now, now}
-	if c, a := priv.clause("c."); c != "" {
+	if c, a := acc.clause("c."); c != "" {
 		q += c
 		args = append(args, a...)
 	}
@@ -192,7 +200,8 @@ func (s *Store) UpdateCollection(ctx context.Context, cid string, p CollectionPa
 	if p.Visibility != nil && *p.Visibility != Unlisted && *p.Visibility != Private {
 		return nil, fmt.Errorf("visibility must be %q or %q", Unlisted, Private)
 	}
-	if _, err := s.GetCollection(ctx, cid); err != nil {
+	c, err := s.GetCollection(ctx, cid)
+	if err != nil {
 		return nil, err
 	}
 	if p.Order != nil {
@@ -200,9 +209,11 @@ func (s *Store) UpdateCollection(ctx context.Context, cid string, p CollectionPa
 		if err != nil {
 			return nil, err
 		}
-		have := make([]string, len(members))
-		for i, m := range members {
-			have[i] = m.ID
+		var have []string
+		for _, m := range members {
+			if m.UserID == c.UserID { // see DeleteCollection
+				have = append(have, m.ID)
+			}
 		}
 		want := append([]string(nil), p.Order...)
 		sort.Strings(have)
@@ -211,7 +222,7 @@ func (s *Store) UpdateCollection(ctx context.Context, cid string, p CollectionPa
 			return nil, ErrBadOrder
 		}
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		set := func(col string, v any) error {
 			_, err := tx.ExecContext(ctx, `UPDATE collections SET `+col+` = ? WHERE id = ?`, v, cid)
 			return err
@@ -245,6 +256,8 @@ func (s *Store) UpdateCollection(ctx context.Context, cid string, p CollectionPa
 }
 
 // DeleteCollection soft-deletes a live collection and all of its items.
+// Another user's item in it is only taken out: none can be added, but a
+// version without users may have mixed them before an upgrade.
 func (s *Store) DeleteCollection(ctx context.Context, cid string) error {
 	now := s.Now().Unix()
 	return s.tx(ctx, func(tx *sql.Tx) error {
@@ -255,6 +268,11 @@ func (s *Store) DeleteCollection(ctx context.Context, cid string) error {
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE items SET collection_id = NULL, position = NULL
+			WHERE collection_id = ? AND (SELECT user_id FROM tokens WHERE id = items.token_id) IS NOT
+				(SELECT t.user_id FROM collections c JOIN tokens t ON t.id = c.token_id WHERE c.id = ?)`, cid, cid); err != nil {
+			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE items SET deleted_at = ?, slug = NULL
 			WHERE collection_id = ? AND deleted_at IS NULL`, now, cid)

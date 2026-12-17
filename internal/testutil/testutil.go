@@ -71,7 +71,7 @@ func New(t *testing.T, mod func(*config.Server)) *Env {
 	srv := httptest.NewUnstartedServer(nil)
 	cfg.BaseURL = "http://" + srv.Listener.Addr().String()
 	if s3test.Enabled() {
-		// The whole suite runs on S3 when it is configured (PLAN 0.0.5).
+		// The whole suite runs on S3 when it is configured.
 		UseS3(t, &cfg)
 	}
 	t.Logf("blob backend: %s", cfg.Storage.Backend)
@@ -116,13 +116,30 @@ func UseS3(t testing.TB, cfg *config.Server) {
 // Backend names the blob backend in use, for test logs.
 func (e *Env) Backend() string { return e.Cfg.Storage.Backend }
 
-// Token creates a token with the given scopes and returns its secret.
+// Token creates a token of the initial user with the given scopes and
+// returns its secret.
 func (e *Env) Token(name string, scopes ...string) string {
+	e.T.Helper()
+	return e.UserToken(store.InitialUserID, name, scopes...)
+}
+
+// User adds a user without a quota and returns its ID.
+func (e *Env) User(name string) int64 {
+	e.T.Helper()
+	u, err := e.Instance.Store.CreateUser(context.Background(), name, nil)
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	return u.ID
+}
+
+// UserToken is Token for another user.
+func (e *Env) UserToken(userID int64, name string, scopes ...string) string {
 	e.T.Helper()
 	if len(scopes) == 0 {
 		scopes = []string{store.ScopeUpload}
 	}
-	secret, _, err := e.Instance.Store.CreateToken(context.Background(), name, scopes, nil)
+	secret, _, err := e.Instance.Store.CreateToken(context.Background(), userID, name, scopes, nil)
 	if err != nil {
 		e.T.Fatal(err)
 	}

@@ -42,13 +42,9 @@ func (s *Server) handleCollectionPage(w http.ResponseWriter, r *http.Request, ci
 	if id.Valid(cid) {
 		c, err = s.store.GetCollection(ctx, cid)
 	}
-	var acc access
-	if err == nil && c.Visibility == store.Private {
-		if acc = s.requestAccess(r); !acc.privileged {
-			err = store.ErrNotFound
-		}
-	} else if err == nil {
-		acc = s.requestAccess(r)
+	tok := s.requestToken(r)
+	if err == nil && c.Visibility == store.Private && !tokenAccess(tok, c.UserID).privileged {
+		err = store.ErrNotFound
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -64,7 +60,9 @@ func (s *Server) handleCollectionPage(w http.ResponseWriter, r *http.Request, ci
 		vm.Title = s.i18n.T(s.locale(r), "page.untitled_items", c.ItemCount)
 	}
 	for _, it := range items {
-		if (it.Visibility == store.Private && !acc.privileged) || it.BurnAfterRead {
+		// By the item's owner, not the collection's: a version without
+		// users may have mixed them (store.DeleteCollection).
+		if (it.Visibility == store.Private && !tokenAccess(tok, it.UserID).privileged) || it.BurnAfterRead {
 			continue
 		}
 		j := s.itemJSON(it)

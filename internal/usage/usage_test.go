@@ -18,7 +18,7 @@ func TestTracker(t *testing.T) {
 	ctx := context.Background()
 	clock := time.Date(2026, 11, 20, 23, 59, 0, 0, time.UTC)
 	st.Now = func() time.Time { return clock }
-	_, tok, _ := st.CreateToken(ctx, "t", []string{"upload"}, nil)
+	_, tok, _ := st.CreateToken(ctx, 1, "t", []string{"upload"}, nil)
 	it := &store.Item{Kind: "file", Mime: "x", Ext: "bin", Size: 1, SHA256: "00", TokenID: tok.ID}
 	st.CreateItem(ctx, it)
 

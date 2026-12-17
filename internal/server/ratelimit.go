@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Per-token rate limit for the API (PLAN A8.7): a token bucket refilled at
+// Per-token rate limit for the API: a token bucket refilled at
 // rate_limit requests per minute, holding up to rate_burst. Public pages are
 // not limited here; put per-IP limits in the reverse proxy (docs/DEPLOY.md).
 type rateLimiter struct {

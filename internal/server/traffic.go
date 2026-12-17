@@ -31,7 +31,7 @@ func countHit(r *http.Request) bool {
 }
 
 // overCap answers 429 when the item or the instance used up today's
-// bandwidth allowance (PLAN A8.10). The view page stays available and
+// bandwidth allowance. The view page stays available and
 // explains why.
 func (s *Server) overCap(w http.ResponseWriter, it *store.Item) bool {
 	itemOver, totalOver := s.usage.Over(it.ID, s.cfg.MaxItemBytesDay, s.cfg.MaxTotalBytesDay)
@@ -67,7 +67,7 @@ func (s *Server) capReply(w http.ResponseWriter, itemOver bool) {
 	}
 }
 
-// hotlinkBlocked enforces allowed_referers on inline media (PLAN A8.10):
+// hotlinkBlocked enforces allowed_referers on inline media:
 // a request whose Referer names another site is refused. Requests without
 // a Referer (direct visits, chat apps, most apps) and from tibi's own pages
 // are always allowed.

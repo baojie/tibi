@@ -1,5 +1,7 @@
 # tibi
 
+English | [中文](README.zh.md)
+
 **tibi** (题壁, *tí bì*, "writing on the wall") is named after the Tang and
 Song custom of brushing poems onto the walls of inns, temples and post
 stations, where any passerby could read them — 题诗于壁. It is a
@@ -28,8 +30,10 @@ phoning home.
   the recipient's browser; the key lives in the link's `#fragment`, which
   never reaches the server.
 - **Search** across your pastes, Chinese included.
+- **Several users** on one instance (family, a few colleagues), added by the
+  operator: separate items, quotas and tokens; no sign-up.
 - **Cost control** for object storage: daily bandwidth caps, hotlink
-  protection, per-token quotas; Prometheus metrics; export/import.
+  protection, quotas per user and token; Prometheus metrics; export/import.
 - **Resumable uploads** (tus) for multi-gigabyte files.
 - **Safe by construction**: user content is never served as active content
   (HTML/SVG/JS come back as text or downloads), strict CSP, nothing indexed
@@ -49,7 +53,9 @@ Binaries, a `.deb` and checksums are on the
 [releases page](https://github.com/baojie/tibi/releases); the Docker image is
 `ghcr.io/baojie/tibi`; with Homebrew (macOS, Linux), `brew install baojie/tap/tibi`;
 with Go, `go install github.com/baojie/tibi/cmd/tibi@latest`.
-See [docs/DEPLOY.md](docs/DEPLOY.md) for running a server.
+See [docs/DEPLOY.md](docs/DEPLOY.md) for running a server, or the step-by-step
+guide in Chinese, [在自己的服务器上安装 tibi](docs/INSTALL.zh.md) (Ubuntu,
+nginx, HTTPS, backups).
 
 ## Quick start (from source)
 
@@ -71,6 +77,55 @@ For a real deployment — release binaries, the `.deb` with its systemd
 unit, the Docker image, S3 or Backblaze B2 — see
 [docs/DEPLOY.md](docs/DEPLOY.md).
 
+## Storage backends
+
+Uploaded files go to the local disk (`data_dir/blobs`) unless you choose an
+S3-compatible object store. The database always stays on the server.
+
+```toml
+# /etc/tibi/server.toml
+[storage]
+backend = "s3"          # "fs" = local disk, the default: files in data_dir/blobs
+
+[storage.s3]
+endpoint = "s3.us-west-004.backblazeb2.com"
+region = "us-west-004"
+bucket = "my-tibi"
+use_path_style = false
+```
+
+| | `endpoint` | `region` | `use_path_style` | tested |
+|---|---|---|---|---|
+| Local disk | — | — | — | yes |
+| AWS S3 | `s3.us-east-1.amazonaws.com` | `us-east-1` | `false` | no, same API |
+| Backblaze B2 | `s3.us-west-004.backblazeb2.com` | `us-west-004` | `false` | yes |
+| Cloudflare R2 | `<account-id>.r2.cloudflarestorage.com` | `auto` | `false` | no, same API |
+| MinIO | `http://127.0.0.1:9000` | `us-east-1` | `true` | yes |
+| Alibaba Cloud OSS | `s3.oss-cn-hangzhou.aliyuncs.com` | `cn-hangzhou` | `false` | **no**, [read this first](docs/DEPLOY.md#alibaba-cloud-oss-not-tested) |
+
+Use your own region in both places, and a **private** bucket. The keys go
+into the environment, for the `.deb` in `/etc/tibi/env` (mode 0640,
+`root:tibi`):
+
+```sh
+TIBI_S3_ACCESS_KEY=…
+TIBI_S3_SECRET_KEY=…
+```
+
+At start tibi writes, reads and deletes a small test object and refuses to run
+if that fails, so a wrong key or bucket shows up at once in the log.
+
+Already have files on the local disk? Fill in `[storage.s3]` but leave
+`backend = "fs"`, copy them, then switch to `"s3"` and restart; links stay the
+same:
+
+```sh
+sudo -u tibi sh -c 'set -a; . /etc/tibi/env; tibi admin blobs migrate --to s3'
+```
+
+More in [docs/DEPLOY.md](docs/DEPLOY.md#blob-storage): B2 step by step, bucket
+versioning, serving files straight from the store, limiting traffic costs.
+
 ## URLs
 
 | URL | meaning |
@@ -86,13 +141,13 @@ unit, the Docker image, S3 or Backblaze B2 — see
 
 | | |
 |---|---|
+| [docs/INSTALL.zh.md](docs/INSTALL.zh.md) | 中文安装指南 (installing on your own server, in Chinese) |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | installing, configuration, storage, limits, monitoring, backups |
 | [docs/CLIENTS.md](docs/CLIENTS.md) | CLI and every client integration |
 | [docs/API.md](docs/API.md) | the HTTP API (generated from [api/openapi.yaml](api/openapi.yaml), also served at `/api/v1/openapi.yaml`) |
 | [docs/SECURITY.md](docs/SECURITY.md) | security model, what end-to-end encryption does and does not protect, reporting vulnerabilities |
-| [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | what is tested, and how |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, changing things |
 | [CHANGELOG.md](CHANGELOG.md) | release history |
-| [PLAN.md](PLAN.md) | design and roadmap |
 
 ## Development
 

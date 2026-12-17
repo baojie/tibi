@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// CORS for /api/ (PLAN A12): browser clients on other origins — the Chrome
+// CORS for /api/: browser clients on other origins — the Chrome
 // extension (chrome-extension://<id>), a web app — may call the API when
 // their origin is listed in cors_origins ("*" allows any origin; that is
 // safe because the API authenticates with bearer tokens, not cookies).

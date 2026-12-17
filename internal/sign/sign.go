@@ -1,5 +1,5 @@
-// Package sign makes and checks time-limited share links for private items
-// (PLAN A8.9): an HMAC-SHA256 over "id|expiry" with a server secret.
+// Package sign makes and checks time-limited share links for private items:
+// an HMAC-SHA256 over "id|expiry" with a server secret.
 package sign
 
 import (

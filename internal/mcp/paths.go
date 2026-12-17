@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// PathPolicy decides which local files upload_file may publish
-// (docs/design/2026-11-21-security-hardening.md §1). An agent that has been
+// PathPolicy decides which local files upload_file may publish.
+// An agent that has been
 // prompt-injected must not be able to turn "upload ~/.ssh/id_ed25519" into
 // a public link.
 type PathPolicy struct {

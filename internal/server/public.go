@@ -22,7 +22,7 @@ const (
 	rawCSP = "default-src 'none'; sandbox"
 )
 
-// handleItemRoutes dispatches the frozen item URL scheme (PLAN A3).
+// handleItemRoutes dispatches the frozen item URL scheme.
 func (s *Server) handleItemRoutes(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if len(parts) == 2 && parts[1] == "reveal" {
@@ -154,8 +154,9 @@ func (s *Server) serveRaw(w http.ResponseWriter, r *http.Request, it *store.Item
 
 // access describes what the requester may see.
 type access struct {
-	// privileged requests carry a token with read_private: they see private
-	// items, and burn-after-read items without consuming them.
+	// privileged requests carry a read_private token of the owner, or an
+	// admin token: they see private items, and burn-after-read items
+	// without consuming them.
 	privileged bool
 	// signQuery is "exp=…&sig=…" when the request carries a valid share
 	// link signature for the item: it may see that (private) item, and the
@@ -163,16 +164,31 @@ type access struct {
 	signQuery string
 }
 
-func (s *Server) requestAccess(r *http.Request) access {
+// requestAccess is the request's access to what belongs to user userID.
+func (s *Server) requestAccess(r *http.Request, userID int64) access {
+	return tokenAccess(s.requestToken(r), userID)
+}
+
+// requestToken is the token a request for a public page carries, nil for
+// none or one that does not work.
+func (s *Server) requestToken(r *http.Request) *store.Token {
 	secret := bearer(r)
 	if secret == "" {
-		return access{}
+		return nil
 	}
 	t, err := s.store.Authenticate(r.Context(), secret)
 	if err != nil {
+		return nil
+	}
+	return t
+}
+
+// tokenAccess is what token t (may be nil) gives access to of user userID.
+func tokenAccess(t *store.Token, userID int64) access {
+	if t == nil {
 		return access{}
 	}
-	return access{privileged: t.Has(store.ScopeReadPrivate)}
+	return access{privileged: t.Has(store.ScopeAdmin) || (owns(t, userID) && t.Has(store.ScopeReadPrivate))}
 }
 
 // lookup returns a live item the requester may access; anything else is
@@ -188,7 +204,7 @@ func (s *Server) lookup(r *http.Request, itemID string) (*store.Item, access, er
 	}
 	var acc access
 	if it.Visibility == store.Private || it.BurnAfterRead {
-		acc = s.requestAccess(r)
+		acc = s.requestAccess(r, it.UserID)
 	}
 	if q := r.URL.Query(); q.Get("sig") != "" && s.signer.Valid(it.ID, q.Get("exp"), q.Get("sig"), s.store.Now().Unix()) {
 		acc.signQuery = "exp=" + q.Get("exp") + "&sig=" + q.Get("sig")
@@ -207,7 +223,7 @@ func (s *Server) handleSlug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	it, err := s.store.ResolveSlug(r.Context(), slug)
-	if err == nil && it.Visibility == store.Private && !s.requestAccess(r).privileged {
+	if err == nil && it.Visibility == store.Private && !s.requestAccess(r, it.UserID).privileged {
 		err = store.ErrNotFound
 	}
 	if err != nil {
@@ -251,7 +267,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-// activeTypes must never be served with their real type (PLAN A8.1).
+// activeTypes must never be served with their real type.
 var activeTypes = map[string]bool{
 	"text/html":                true,
 	"application/xhtml+xml":    true,
@@ -327,8 +343,8 @@ func (s *Server) serveBlob(w http.ResponseWriter, r *http.Request, it *store.Ite
 // redirectable reports whether a blob may be handed to the object store via
 // a presigned URL. The store's response lacks tibi's security headers, so
 // only passive media inline, or non-text non-active types as attachments,
-// qualify; text and anything that could execute are always proxied
-// (PLAN A7). Private and burn-after-read items are always proxied too, since
+// qualify; text and anything that could execute are always proxied.
+// Private and burn-after-read items are always proxied too, since
 // a presigned URL is a bearer link that bypasses access checks.
 func redirectable(it *store.Item, download bool) bool {
 	if it.Visibility == store.Private || it.BurnAfterRead {
@@ -444,7 +460,7 @@ type ogMeta struct {
 const ogImageMax = 5 << 20
 
 // openGraph builds preview tags. Private, burn-after-read and encrypted
-// items never get any (PLAN A6): a preview would leak their content.
+// items never get any: a preview would leak their content.
 func (s *Server) openGraph(it *store.Item, j ItemJSON, title string, tv *textView) *ogMeta {
 	if it.Visibility != store.Unlisted || it.BurnAfterRead || it.Kind == store.KindEncrypted {
 		return nil

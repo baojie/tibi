@@ -57,7 +57,7 @@ func TestAuthErrorsEveryOperation(t *testing.T) {
 	}
 }
 
-// Every authenticated operation is rate limited per token (PLAN A8.7).
+// Every authenticated operation is rate limited per token.
 func TestRateLimitEveryOperation(t *testing.T) {
 	e := testutil.New(t, func(c *config.Server) { c.RateLimit, c.RateBurst = 1, 1 })
 	setup := e.Token("setup", "admin")

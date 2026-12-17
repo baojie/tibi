@@ -4,7 +4,7 @@
 #
 #   scripts/screenshots/run.sh [VERSION...]     # default: all
 #
-# Builds tibi, runs throwaway servers on 127.0.0.1:18100–18105 with demo
+# Builds tibi, runs throwaway servers on 127.0.0.1:18100–18106 with demo
 # data, records real terminal sessions and takes the pictures with headless
 # Chrome. Needs Node ≥ 22, Chrome, ImageMagick, ffmpeg, jq and Docker (an
 # S3 gateway for 0.0.5, the tibi image for 0.0.11). The extension (0.0.15,
@@ -356,6 +356,34 @@ if wanted 0.1.5; then
   scene "$(jq -nc --arg out "$out/v0.1.5.png" --arg url "http://localhost:18105/recent" --arg run "$run" \
     '{out:$out,url:$url,width:1100,height:520,run:$run,
       waitAfter:"document.querySelectorAll(\"#items a.src\").length === 4 && [...document.querySelectorAll(\"#items img\")].every((i) => i.complete && i.naturalWidth > 0)"}')"
+fi
+
+# 0.2.0 — several users on one instance, each with their own items and quota.
+if wanted 0.2.0; then
+  start family 18106
+  ot=$(token family 18106 upload,delete,read_private my-laptop)
+  for f in sunset.jpg server.go notes.txt; do
+    (cd "$demo" && TIBI_SERVER=http://localhost:18106 TIBI_TOKEN=$ot tibi up --no-copy "$f" >/dev/null)
+  done
+  export TIBI_DATA_DIR="$work/family"
+  (
+    tibi() { if [ "$1" = admin ]; then command tibi "$@" --config ""; else TIBI_SERVER=http://localhost:18106 command tibi "$@"; fi; }
+    term v0.2.0
+    note 'share one instance: a user with a quota, and a token for their phone'
+    say 'tibi admin user add alice --quota 2GiB 2>/dev/null'
+    say 'tibi admin token create --user alice --name alice-phone --scopes upload > alice.token 2>/dev/null'
+    blank
+    note "alice uploads a poem; that is all her token lists"
+    (export TIBI_TOKEN=$(cat "$demo/alice.token"); say 'tibi up --no-copy poem.txt'; say 'tibi ls')
+    blank
+    note "your own list shows only yours"
+    (export TIBI_TOKEN=$ot; say 'tibi ls')
+    blank
+    say 'tibi admin user list'
+  )
+  unset TIBI_DATA_DIR
+  rm -f "$demo/alice.token"
+  scene "{\"out\":\"$out/v0.2.0.png\",\"term\":\"$work/t/v0.2.0.txt\",\"title\":\"several users on one instance\",\"width\":1100}"
 fi
 
 echo "{}]" >> "$scenes"

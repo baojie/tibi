@@ -29,6 +29,9 @@ const (
 	Private  = "private"
 )
 
+// ErrSlugTaken is returned for a slug that another user's live item holds.
+var ErrSlugTaken = errors.New("slug is already in use")
+
 // ErrSlugInvalid is returned for slugs that are malformed or reserved.
 var ErrSlugInvalid = errors.New("slug must be 3–64 characters of a-z, 0-9 and '-', and not a reserved word")
 
@@ -59,6 +62,8 @@ type Item struct {
 	SourceURL     string // where it came from; only for its uploader (see server)
 	Meta          string
 	TokenID       int64
+	UserID        int64  // the token's user
+	UserName      string // likewise; both are read, never written
 	ViewCount     int64
 	BytesServed   int64
 	CreatedAt     int64
@@ -111,7 +116,7 @@ func (s *Store) CreateItem(ctx context.Context, it *Item) error {
 				return err
 			}
 			if it.Slug != "" {
-				if _, err := tx.ExecContext(ctx, `UPDATE items SET slug = NULL WHERE slug = ?`, it.Slug); err != nil {
+				if err := s.releaseSlug(ctx, tx, it.Slug, it.TokenID); err != nil {
 					return err
 				}
 			}
@@ -133,6 +138,11 @@ func (s *Store) CreateItem(ctx context.Context, it *Item) error {
 				return err
 			}
 			it.seq = rowid
+			// After the insert, which takes the write lock: nobody can
+			// disable the token between this check and the commit.
+			if it.UserID, it.UserName, err = tokenUser(ctx, tx, it.TokenID); err != nil {
+				return err
+			}
 			body := it.IndexBody
 			if it.Kind == KindEncrypted || it.BurnAfterRead {
 				// Never index ciphertext, nor burn-after-read content:
@@ -146,6 +156,33 @@ func (s *Store) CreateItem(ctx context.Context, it *Item) error {
 		}
 		return err
 	}
+}
+
+// releaseSlug takes the slug from the item that holds it, so that an item
+// uploaded by tokenID can have it. Slugs move freely among one user's items
+// but are never taken from another user's live one.
+func (s *Store) releaseSlug(ctx context.Context, tx *sql.Tx, slug string, tokenID int64) error {
+	var taken bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM items i JOIN tokens t ON t.id = i.token_id
+		WHERE i.slug = ? AND i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?)
+		AND t.user_id IS NOT (SELECT user_id FROM tokens WHERE id = ?))`, slug, s.Now().Unix(), tokenID).Scan(&taken)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return ErrSlugTaken
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE items SET slug = NULL WHERE slug = ?`, slug)
+	return err
+}
+
+// SlugTaken reports whether another user than userID holds the slug.
+func (s *Store) SlugTaken(ctx context.Context, slug string, userID int64) (bool, error) {
+	it, err := s.ResolveSlug(ctx, slug)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && it.UserID != userID, err
 }
 
 var errIDTaken = errors.New("id taken")
@@ -174,19 +211,28 @@ const itemCols = `id, kind, mime, orig_mime, filename, ext, size, sha256, title,
 	duration_ms, thumb, visibility, slug, burn_after_read, source, meta, token_id, view_count, created_at, expires_at, deleted_at,
 	collection_id, position, forked_from, bytes_served, source_url`
 
+// itemSelect is the column list scanItem reads, for a query on items under
+// the given alias: the stored columns and the token's user.
+func itemSelect(alias string) string {
+	return prefixed(alias+".", itemCols) + `,
+		(SELECT user_id FROM tokens WHERE id = ` + alias + `.token_id),
+		(SELECT u.name FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ` + alias + `.token_id)`
+}
+
 func scanItem(sc interface{ Scan(...any) error }) (*Item, error) {
 	var it Item
-	var origMime, filename, title, lang, charset, slug, source, meta, coll, forked, srcURL sql.NullString
-	var width, height, dur, exp, del, pos sql.NullInt64
+	var origMime, filename, title, lang, charset, slug, source, meta, coll, forked, srcURL, user sql.NullString
+	var width, height, dur, exp, del, pos, userID sql.NullInt64
 	err := sc.Scan(&it.ID, &it.Kind, &it.Mime, &origMime, &filename, &it.Ext, &it.Size, &it.SHA256, &title,
 		&lang, &charset, &width, &height, &dur, &it.Thumb, &it.Visibility, &slug, &it.BurnAfterRead, &source, &meta,
-		&it.TokenID, &it.ViewCount, &it.CreatedAt, &exp, &del, &coll, &pos, &forked, &it.BytesServed, &srcURL)
+		&it.TokenID, &it.ViewCount, &it.CreatedAt, &exp, &del, &coll, &pos, &forked, &it.BytesServed, &srcURL, &userID, &user)
 	if err != nil {
 		return nil, err
 	}
 	it.Filename, it.Title, it.Lang, it.Charset = filename.String, title.String, lang.String, charset.String
 	it.Slug, it.Source, it.Meta, it.SourceURL = slug.String, source.String, meta.String, srcURL.String
 	it.OrigMime = origMime.String
+	it.UserID, it.UserName = userID.Int64, user.String
 	it.CollectionID, it.ForkedFrom = coll.String, forked.String
 	if pos.Valid {
 		p := int(pos.Int64)
@@ -210,7 +256,7 @@ func scanItem(sc interface{ Scan(...any) error }) (*Item, error) {
 
 // GetItem returns a live item: not deleted and not expired.
 func (s *Store) GetItem(ctx context.Context, itemID string) (*Item, error) {
-	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items WHERE id = ?`, itemID))
+	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemSelect("items")+` FROM items WHERE id = ?`, itemID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -243,32 +289,7 @@ type ListFilter struct {
 	Collection string
 	Limit      int
 	Cursor     string // opaque, from a previous page
-	Private    PrivateAccess
-}
-
-// PrivateAccess says which private items a listing may include: all of
-// them (a token with read_private), or only those uploaded by OwnToken.
-type PrivateAccess struct {
-	All      bool
-	OwnToken int64
-}
-
-// clause returns an SQL condition (with its argument) limiting private
-// rows; col is the column prefix ("" or "c."). Used for collections.
-func (p PrivateAccess) clause(col string) (string, []any) {
-	if p.All {
-		return "", nil
-	}
-	return " AND (" + col + "visibility != 'private' OR " + col + "token_id = ?)", []any{p.OwnToken}
-}
-
-// itemClause is clause for items: burn-after-read items are limited like
-// private ones, since knowing one's ID is enough to consume it.
-func (p PrivateAccess) itemClause(col string) (string, []any) {
-	if p.All {
-		return "", nil
-	}
-	return " AND ((" + col + "visibility != 'private' AND " + col + "burn_after_read = 0) OR " + col + "token_id = ?)", []any{p.OwnToken}
+	Access     Access
 }
 
 // ErrBadCursor is returned for malformed cursors.
@@ -336,7 +357,7 @@ func (s *Store) ListItems(ctx context.Context, f ListFilter) ([]*Item, string, e
 	if f.Limit <= 0 {
 		f.Limit = 20
 	}
-	q := `SELECT rowid, ` + itemCols + ` FROM items WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
+	q := `SELECT rowid, ` + itemSelect("items") + ` FROM items WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
 	args := []any{s.Now().Unix()}
 	if f.Kind != "" {
 		q += ` AND kind = ?`
@@ -350,7 +371,7 @@ func (s *Store) ListItems(ctx context.Context, f ListFilter) ([]*Item, string, e
 		q += ` AND collection_id = ?`
 		args = append(args, f.Collection)
 	}
-	if c, a := f.Private.itemClause(""); c != "" {
+	if c, a := f.Access.itemClause(""); c != "" {
 		q += c
 		args = append(args, a...)
 	}
@@ -418,10 +439,11 @@ func (s *Store) UpdateItem(ctx context.Context, itemID string, p Patch) (*Item, 
 	if p.Visibility != nil && *p.Visibility != Unlisted && *p.Visibility != Private {
 		return nil, fmt.Errorf("visibility must be %q or %q", Unlisted, Private)
 	}
-	if _, err := s.GetItem(ctx, itemID); err != nil {
+	cur, err := s.GetItem(ctx, itemID)
+	if err != nil {
 		return nil, err
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		set := func(col string, v any) error {
 			_, err := tx.ExecContext(ctx, `UPDATE items SET `+col+` = ? WHERE id = ?`, v, itemID)
 			return err
@@ -459,7 +481,7 @@ func (s *Store) UpdateItem(ctx context.Context, itemID string, p Patch) (*Item, 
 		}
 		if p.Slug != nil {
 			if *p.Slug != "" {
-				if _, err := tx.ExecContext(ctx, `UPDATE items SET slug = NULL WHERE slug = ? AND id != ?`, *p.Slug, itemID); err != nil {
+				if err := s.releaseSlug(ctx, tx, *p.Slug, cur.TokenID); err != nil {
 					return err
 				}
 			}

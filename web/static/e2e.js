@@ -1,4 +1,4 @@
-// End-to-end encrypted items (PLAN A9): fetch the ciphertext, take the key
+// End-to-end encrypted items: fetch the ciphertext, take the key
 // from the URL fragment (#k=…, never sent to the server), ask for the
 // password if there is one, decrypt with WebCrypto and show the content.
 // Format: internal/e2e/e2e.go.

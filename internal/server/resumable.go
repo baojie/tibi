@@ -21,7 +21,7 @@ import (
 	"github.com/baojie/tibi/internal/store"
 )
 
-// Resumable uploads (PLAN A6): the tus 1.0 protocol at /api/v1/uploads/.
+// Resumable uploads: the tus 1.0 protocol at /api/v1/uploads/.
 // Upload-Metadata carries the same options as a normal upload (filename,
 // title, expires, visibility, lang, kind, keep_meta, slug, burn_after_read,
 // source, meta). When the last byte arrives, the file goes through the
@@ -117,20 +117,32 @@ func (s *Server) tusFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 	if err != nil {
 		return tusd.HTTPResponse{}, err
 	}
+	// The item is the uploader's, and so is the quota it uses, even when an
+	// admin token sent the last bytes; and the uploader's token must still
+	// be good.
+	tok, err := s.store.ActiveToken(ctx, u.TokenID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return tusd.HTTPResponse{}, err
+		}
+		const msg = "the token that started this upload was revoked or its user disabled"
+		s.store.FinishUpload(ctx, upID, "", msg)
+		return tusd.HTTPResponse{}, tusd.NewError("ERR_UNAUTHORIZED", msg, http.StatusUnauthorized)
+	}
+	ctx = context.WithValue(ctx, tokenKey, tok)
 	var meta map[string]string
 	json.Unmarshal([]byte(u.Options), &meta)
 	o, err := s.tusOptions(ctx, meta)
 	if err == nil {
 		// Re-check the quota with the final size: other uploads may have
 		// finished since this one was created.
-		r := (&http.Request{}).WithContext(hook.Context)
+		r := (&http.Request{}).WithContext(ctx)
 		unlock := s.quotaLock(r)
 		defer unlock()
 		if msg := s.quotaErrorExcept(r, hook.Upload.Size, upID); msg != "" {
 			s.store.FinishUpload(ctx, upID, "", msg)
 			return tusd.HTTPResponse{}, tusd.NewError("ERR_QUOTA", msg, http.StatusRequestEntityTooLarge)
 		}
-		o.TokenID = u.TokenID
 		var p *ingest.Prepared
 		if p, err = s.ingest.PrepareFile(ctx, filepath.Join(s.tus.dir, upID), o); err == nil {
 			defer p.Close()
@@ -148,8 +160,10 @@ func (s *Server) tusFinish(hook tusd.HookEvent) (tusd.HTTPResponse, error) {
 	status := http.StatusInternalServerError
 	var bre *ingest.BadRequestError
 	switch {
-	case errors.As(err, &bre), errors.Is(err, ingest.ErrEmpty), errors.Is(err, store.ErrSlugInvalid):
+	case errors.As(err, &bre), errors.Is(err, ingest.ErrEmpty), errors.Is(err, store.ErrSlugInvalid), errors.Is(err, store.ErrSlugTaken):
 		status = http.StatusBadRequest
+	case errors.Is(err, store.ErrTokenInactive):
+		status = http.StatusUnauthorized
 	case errors.Is(err, ingest.ErrTooLarge):
 		status = http.StatusRequestEntityTooLarge
 	}

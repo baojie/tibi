@@ -397,7 +397,7 @@ func unwrap(err error) error {
 }
 
 // ScopeWarning returns a warning when the token can do more than an agent
-// needs (design §3), or "" when it is fine or cannot be checked.
+// needs, or "" when it is fine or cannot be checked.
 func (t *Toolbox) ScopeWarning(ctx context.Context) string {
 	cl, err := t.Client()
 	if err != nil {

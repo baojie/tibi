@@ -48,6 +48,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		{Name: "tibi_logical_bytes", Help: "Total size of live items.", Value: float64(st.LogicalBytes)},
 		{Name: "tibi_served_bytes_today", Help: "Bytes served since midnight UTC.", Value: float64(today)},
 		{Name: "tibi_collections", Help: "Live collections.", Value: float64(st.Collections)},
+		{Name: "tibi_users", Help: "Users that are not disabled.", Value: float64(st.Users)},
 		{Name: "tibi_tokens", Help: "Active API tokens.", Value: float64(st.Tokens)},
 	}
 	for _, k := range []string{store.KindImage, store.KindVideo, store.KindAudio, store.KindText, store.KindFile, store.KindEncrypted} {
@@ -79,6 +80,7 @@ type StatsJSON struct {
 	BytesServedTotal int64          `json:"bytes_served_total"`
 	BytesServedToday int64          `json:"bytes_served_today"`
 	Collections      int            `json:"collections"`
+	Users            int            `json:"users"`
 	Tokens           int            `json:"tokens"`
 	TopItems         []TopItemJSON  `json:"top_items"`
 }
@@ -99,7 +101,7 @@ func (s *Server) statsJSON(st *store.Stats) StatsJSON {
 	_, today := s.usage.Today("")
 	out := StatsJSON{
 		Items: st.Items, ItemsByKind: st.ItemsByKind, LogicalBytes: st.LogicalBytes, StorageBytes: st.StorageBytes,
-		BytesServedTotal: st.BytesServed, BytesServedToday: today, Collections: st.Collections, Tokens: st.Tokens,
+		BytesServedTotal: st.BytesServed, BytesServedToday: today, Collections: st.Collections, Users: st.Users, Tokens: st.Tokens,
 		TopItems: []TopItemJSON{},
 	}
 	for _, it := range st.Top {

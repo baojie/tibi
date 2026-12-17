@@ -8,7 +8,9 @@ tibi admin token create --name laptop --scopes upload,delete,read_private
 ```
 
 Give each client its own token (and only the scopes it needs) so you can
-revoke one without touching the others.
+revoke one without touching the others. With
+[several users](DEPLOY.md#several-users) add `--user NAME`; every client
+then shows and changes that user's items only.
 
 ## The tibi CLI
 
@@ -39,7 +41,7 @@ Every client records where an item came from when it knows (`source_url`):
 the Chrome extension the image's address or the page, the upload page the
 address of an image dragged or copied from another page, Android the link a
 browser shares along, the CLI `--source-url`. Only you see it — the API
-returns it to the token that uploaded the item and to `read_private`
+returns it to the token that uploaded the item and to your `read_private`
 tokens, Recent items shows it, `tibi info` prints it — never the shared page.
 It is stored unencrypted, so `--encrypt` refuses it.
 

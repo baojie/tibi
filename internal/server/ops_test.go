@@ -112,7 +112,7 @@ func TestQuota(t *testing.T) {
 	e := testutil.New(t, nil)
 	ctx := context.Background()
 	q := int64(1000)
-	secret, _, err := e.Instance.Store.CreateToken(ctx, "limited", []string{"upload", "delete"}, &q)
+	secret, _, err := e.Instance.Store.CreateToken(ctx, 1, "limited", []string{"upload", "delete"}, &q)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,6 +61,28 @@ func (s *Server) auth(scope string, next http.Handler) http.Handler {
 	})
 }
 
+// recheckToken verifies, once a request's body has arrived, that its token
+// still works: a slow body must not outlive a revoked token or a disabled
+// user. The store checks again as it inserts an item or collection. False
+// means it has answered 401.
+func (s *Server) recheckToken(w http.ResponseWriter, r *http.Request) bool {
+	_, err := s.store.ActiveToken(r.Context(), tokenFrom(r.Context()).ID)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrNotFound):
+		tokenInactive(w)
+	default:
+		s.internal(w, "recheck token", err)
+	}
+	return false
+}
+
+func tokenInactive(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="tibi", error="invalid_token"`)
+	apiError(w, http.StatusUnauthorized, "unauthorized", store.ErrTokenInactive.Error())
+}
+
 func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	t := tokenFrom(r.Context())
 	used, err := s.store.TokenUsage(r.Context(), t.ID)
@@ -68,16 +90,25 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "whoami", err)
 		return
 	}
+	userUsed, err := s.store.UserUsage(r.Context(), t.UserID)
+	if err != nil {
+		s.internal(w, "whoami", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":        t.Name,
-		"scopes":      t.Scopes,
-		"quota_bytes": t.QuotaBytes,
-		"used_bytes":  used,
+		"name":             t.Name,
+		"scopes":           t.Scopes,
+		"quota_bytes":      t.QuotaBytes,
+		"used_bytes":       used,
+		"user":             t.UserName,
+		"user_quota_bytes": t.UserQuota,
+		"user_used_bytes":  userUsed,
 	})
 }
 
-// quotaError reports why adding n bytes would exceed the token's upload
-// quota (PLAN A8.7), or "" when it fits or there is no quota.
+// quotaError reports why adding n bytes would exceed the upload quota of
+// the token's user or the token's own, or "" when it fits both
+// or there is none.
 //
 // Unfinished resumable uploads count as used. Callers that go on to commit
 // hold quotaLock across the check and the commit, so concurrent uploads
@@ -90,44 +121,57 @@ func (s *Server) quotaError(r *http.Request, n int64) string {
 // (the one being finished).
 func (s *Server) quotaErrorExcept(r *http.Request, n int64, except string) string {
 	t := tokenFrom(r.Context())
-	if t == nil || t.QuotaBytes == nil {
+	if t == nil {
 		return ""
 	}
-	used, err := s.store.TokenUsage(r.Context(), t.ID)
-	if err != nil {
-		s.log.Error("quota", "err", err)
-		return "upload quota could not be checked"
+	for _, q := range []struct {
+		what    string
+		limit   *int64
+		id      int64
+		used    func(context.Context, int64) (int64, error)
+		pending func(context.Context, int64, string) (int64, error)
+	}{
+		{"user's upload quota", t.UserQuota, t.UserID, s.store.UserUsage, s.store.UserPendingUploadBytes},
+		{"token's upload quota", t.QuotaBytes, t.ID, s.store.TokenUsage, s.store.PendingUploadBytes},
+	} {
+		if q.limit == nil {
+			continue
+		}
+		used, err := q.used(r.Context(), q.id)
+		var pending int64
+		if err == nil {
+			pending, err = q.pending(r.Context(), q.id, except)
+		}
+		if err != nil {
+			s.log.Error("quota", "err", err)
+			return "upload quota could not be checked"
+		}
+		used += pending
+		if used+n > *q.limit {
+			return fmt.Sprintf("%s exceeded: %s of %s already used, this upload needs %s",
+				q.what, units.FormatBytes(used), units.FormatBytes(*q.limit), units.FormatBytes(n))
+		}
 	}
-	pending, err := s.store.PendingUploadBytes(r.Context(), t.ID, except)
-	if err != nil {
-		s.log.Error("quota", "err", err)
-		return "upload quota could not be checked"
-	}
-	used += pending
-	if used+n <= *t.QuotaBytes {
-		return ""
-	}
-	return fmt.Sprintf("upload quota exceeded: %s of %s already used, this upload needs %s",
-		units.FormatBytes(used), units.FormatBytes(*t.QuotaBytes), units.FormatBytes(n))
+	return ""
 }
 
-// quotaLock serializes quota check and commit per token with a quota
-// (others pay nothing): one token's slow upload (a long HEIC conversion, a
-// 2 GiB write to S3) holds up only that token's other uploads. Returns the
-// unlock function.
+// quotaLock serializes quota check and commit per user, where there is a
+// quota (others pay nothing): two tokens of one user draw on the same quota,
+// and one user's slow upload (a long HEIC conversion, a 2 GiB write to S3)
+// holds up only that user's other uploads. Returns the unlock function.
 func (s *Server) quotaLock(r *http.Request) func() {
 	t := tokenFrom(r.Context())
-	if t == nil || t.QuotaBytes == nil {
+	if t == nil || (t.QuotaBytes == nil && t.UserQuota == nil) {
 		return func() {}
 	}
 	s.quotaMu.Lock()
 	if s.quotaLocks == nil {
 		s.quotaLocks = map[int64]*sync.Mutex{}
 	}
-	m, ok := s.quotaLocks[t.ID]
+	m, ok := s.quotaLocks[t.UserID]
 	if !ok {
 		m = &sync.Mutex{}
-		s.quotaLocks[t.ID] = m
+		s.quotaLocks[t.UserID] = m
 	}
 	s.quotaMu.Unlock()
 	m.Lock()
@@ -186,6 +230,13 @@ func (s *Server) uploadOptions(r *http.Request, get func(string) string) (ingest
 	if o.Slug != "" && !store.ValidSlug(o.Slug) {
 		return o, &ingest.BadRequestError{Msg: store.ErrSlugInvalid.Error()}
 	}
+	if o.Slug != "" { // say so before a long upload; the commit checks again
+		if taken, err := s.store.SlugTaken(r.Context(), o.Slug, tokenFrom(r.Context()).UserID); err != nil {
+			return o, err
+		} else if taken {
+			return o, &ingest.BadRequestError{Msg: store.ErrSlugTaken.Error()}
+		}
+	}
 	if o.SourceURL != "" && !validSourceURL(o.SourceURL) {
 		return o, &ingest.BadRequestError{Msg: "source_url must be an http(s) URL of at most 2048 bytes"}
 	}
@@ -239,11 +290,13 @@ func (s *Server) ingestError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ingest.ErrTooLarge), errors.As(err, &mbe):
 		s.tooLarge(w)
+	case errors.Is(err, store.ErrTokenInactive):
+		tokenInactive(w)
 	case errors.Is(err, ingest.ErrEmpty):
 		apiError(w, http.StatusBadRequest, "empty", "upload is empty")
 	case errors.As(err, &bre):
 		apiError(w, http.StatusBadRequest, "bad_request", bre.Msg)
-	case errors.Is(err, store.ErrSlugInvalid):
+	case errors.Is(err, store.ErrSlugInvalid), errors.Is(err, store.ErrSlugTaken):
 		apiError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:
 		s.log.Error("ingest", "err", err)
@@ -454,6 +507,9 @@ func (s *Server) finishUpload(w http.ResponseWriter, r *http.Request, prepared [
 		total += p.Item.Size
 	}
 	defer s.quotaLock(r)()
+	if !s.recheckToken(w, r) {
+		return
+	}
 	if msg := s.quotaError(r, total); msg != "" {
 		apiError(w, http.StatusRequestEntityTooLarge, "too_large", msg)
 		return
@@ -470,7 +526,7 @@ func (s *Server) finishUpload(w http.ResponseWriter, r *http.Request, prepared [
 		}
 	default:
 		c, err := s.store.GetCollection(ctx, ct.id)
-		if p := privateAccess(r); err == nil && c.Visibility == store.Private && !p.All && c.TokenID != p.OwnToken {
+		if err == nil && (!owns(tokenFrom(ctx), c.UserID) || !canSeeCollection(r, c)) {
 			err = store.ErrNotFound // answered like a missing one
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -507,7 +563,7 @@ func (s *Server) finishUpload(w http.ResponseWriter, r *http.Request, prepared [
 			s.ingestError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"collection": s.collectionJSON(c), "items": out})
+		writeJSON(w, http.StatusCreated, map[string]any{"collection": s.collectionJSON(r, c), "items": out})
 	case len(out) == 1:
 		writeJSON(w, http.StatusCreated, out[0])
 	default:
@@ -545,18 +601,24 @@ type ItemJSON struct {
 	BurnAfterRead bool   `json:"burn_after_read"`
 	Source        string `json:"source,omitempty"`
 	SourceURL     string `json:"source_url,omitempty"`
+	User          string `json:"user,omitempty"` // owner, for admin tokens only
 	ViewCount     int64  `json:"view_count"`
 	ExpiresAt     *int64 `json:"expires_at"`
 	CreatedAt     int64  `json:"created_at"`
 }
 
 // apiItemJSON is itemJSON for API answers: it adds what only the item's
-// uploader (and read_private tokens) may see, like where it came from.
+// uploader (and its user's read_private tokens) may see, like where it came
+// from, and for admin tokens whose it is.
 // itemJSON alone also feeds public pages.
 func (s *Server) apiItemJSON(r *http.Request, it *store.Item) ItemJSON {
 	j := s.itemJSON(it)
-	if p := privateAccess(r); p.All || (p.OwnToken != 0 && it.TokenID == p.OwnToken) {
+	tok := tokenFrom(r.Context())
+	if mayRead(tok, it.UserID, it.TokenID) {
 		j.SourceURL = it.SourceURL
+	}
+	if tok.Has(store.ScopeAdmin) {
+		j.User = it.UserName
 	}
 	return j
 }

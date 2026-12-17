@@ -346,7 +346,7 @@ func TestToolErrors(t *testing.T) {
 }
 
 // TestAgentDefaults: delete_item is off unless allowed, uploads expire by
-// default, refusals come back as tool errors (design 2026-11-21 §1–3).
+// default, refusals come back as tool errors.
 func TestAgentDefaults(t *testing.T) {
 	e := testutil.New(t, nil)
 	tok := e.Token("t", "upload", "delete")

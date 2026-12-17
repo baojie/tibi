@@ -102,7 +102,7 @@ func (s *Store) Index(ctx context.Context, itemID, body string) error {
 // Unindexed returns live items that have no search rows yet (items stored
 // before search existed).
 func (s *Store) Unindexed(ctx context.Context) ([]*Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+itemSelect("items")+` FROM items
 		WHERE deleted_at IS NULL AND rowid NOT IN (SELECT rowid FROM items_fts) ORDER BY rowid`)
 	if err != nil {
 		return nil, err
@@ -121,11 +121,11 @@ func (s *Store) Unindexed(ctx context.Context) ([]*Item, error) {
 
 // SearchFilter selects search results.
 type SearchFilter struct {
-	Query   string
-	Kind    string
-	Limit   int
-	Cursor  string
-	Private PrivateAccess
+	Query  string
+	Kind   string
+	Limit  int
+	Cursor string
+	Access Access
 }
 
 // ErrBadQuery is returned for empty or unusable queries.
@@ -228,7 +228,7 @@ func (s *Store) Search(ctx context.Context, f SearchFilter) ([]SearchHit, string
 	if f.Limit <= 0 {
 		f.Limit = 20
 	}
-	q := `SELECT i.rowid, ` + prefixed("i.", itemCols) + `, COALESCE(x.body, '')
+	q := `SELECT i.rowid, ` + itemSelect("i") + `, COALESCE(x.body, '')
 		FROM items i LEFT JOIN items_fts x ON x.rowid = i.rowid
 		WHERE i.deleted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > ?) AND i.kind != 'encrypted'`
 	all := append([]any{s.Now().Unix()}, args...)
@@ -239,7 +239,7 @@ func (s *Store) Search(ctx context.Context, f SearchFilter) ([]SearchHit, string
 		q += ` AND i.kind = ?`
 		all = append(all, f.Kind)
 	}
-	if c, a := f.Private.itemClause("i."); c != "" {
+	if c, a := f.Access.itemClause("i."); c != "" {
 		q += c
 		all = append(all, a...)
 	}

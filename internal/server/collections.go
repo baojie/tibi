@@ -18,6 +18,7 @@ type CollectionJSON struct {
 	ID         string     `json:"id"`
 	URL        string     `json:"url"`
 	Title      string     `json:"title,omitempty"`
+	User       string     `json:"user,omitempty"` // owner, for admin tokens only
 	Visibility string     `json:"visibility"`
 	ItemCount  int        `json:"item_count"`
 	ExpiresAt  *int64     `json:"expires_at"`
@@ -25,11 +26,15 @@ type CollectionJSON struct {
 	Items      []ItemJSON `json:"items,omitempty"`
 }
 
-func (s *Server) collectionJSON(c *store.Collection) CollectionJSON {
-	return CollectionJSON{
+func (s *Server) collectionJSON(r *http.Request, c *store.Collection) CollectionJSON {
+	j := CollectionJSON{
 		ID: c.ID, URL: s.cfg.BaseURL + "/c/" + c.ID, Title: c.Title, Visibility: c.Visibility,
 		ItemCount: c.ItemCount, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt,
 	}
+	if tokenFrom(r.Context()).Has(store.ScopeAdmin) {
+		j.User = c.UserName
+	}
+	return j
 }
 
 // apiCollection loads the live collection named by the {id} path value.
@@ -48,7 +53,7 @@ func (s *Server) apiCollection(w http.ResponseWriter, r *http.Request) (*store.C
 		s.internal(w, "get collection", err)
 		return nil, false
 	}
-	if p := privateAccess(r); c.Visibility == store.Private && !p.All && c.TokenID != p.OwnToken {
+	if !canSeeCollection(r, c) {
 		apiError(w, http.StatusNotFound, "not_found", "no such collection")
 		return nil, false
 	}
@@ -65,7 +70,11 @@ func (s *Server) handleListCollections(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	cs, next, err := s.store.ListCollections(r.Context(), limit, r.URL.Query().Get("cursor"), privateAccess(r))
+	acc, ok := listAccess(w, r)
+	if !ok {
+		return
+	}
+	cs, next, err := s.store.ListCollections(r.Context(), limit, r.URL.Query().Get("cursor"), acc)
 	if errors.Is(err, store.ErrBadCursor) {
 		apiError(w, http.StatusBadRequest, "bad_request", "invalid cursor")
 		return
@@ -76,7 +85,7 @@ func (s *Server) handleListCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]CollectionJSON, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, s.collectionJSON(c))
+		out = append(out, s.collectionJSON(r, c))
 	}
 	var nc *string
 	if next != "" {
@@ -91,10 +100,10 @@ func (s *Server) writeCollection(w http.ResponseWriter, r *http.Request, c *stor
 		s.internal(w, "collection items", err)
 		return
 	}
-	j := s.collectionJSON(c)
+	j := s.collectionJSON(r, c)
 	j.Items = make([]ItemJSON, 0, len(items))
 	for _, it := range items {
-		if canSee(r, it) { // someone else's private item in a shared collection
+		if canSee(r, it) { // not another token's private item
 			j.Items = append(j.Items, s.apiItemJSON(r, it))
 		}
 	}
@@ -108,7 +117,8 @@ func (s *Server) handleGetCollection(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCreateCollection makes a collection, optionally gathering existing
-// items (which must not already belong to another collection).
+// items, which must be the calling user's own (even for admin tokens: a
+// collection and its items have one owner) and in no other collection.
 func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title      string   `json:"title"`
@@ -135,11 +145,14 @@ func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 		apiError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if !s.recheckToken(w, r) {
+		return
+	}
 	ctx := r.Context()
 	members := make([]*store.Item, 0, len(body.Items))
 	for _, iid := range body.Items {
 		it, err := s.store.GetItem(ctx, iid)
-		if err != nil || !id.Valid(iid) || !canSee(r, it) {
+		if err != nil || !id.Valid(iid) || !owns(tokenFrom(ctx), it.UserID) || !canSee(r, it) {
 			apiError(w, http.StatusBadRequest, "bad_request", "no such item "+iid)
 			return
 		}
@@ -150,7 +163,10 @@ func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) 
 		members = append(members, it)
 	}
 	c := &store.Collection{Title: body.Title, Visibility: body.Visibility, TokenID: tokenFrom(ctx).ID, ExpiresAt: at}
-	if err := s.store.CreateCollection(ctx, c); err != nil {
+	if err := s.store.CreateCollection(ctx, c); errors.Is(err, store.ErrTokenInactive) {
+		tokenInactive(w)
+		return
+	} else if err != nil {
 		s.internal(w, "create collection", err)
 		return
 	}
@@ -216,6 +232,9 @@ func (s *Server) handlePatchCollection(w http.ResponseWriter, r *http.Request) {
 			p.ExpiresAt = &at
 		}
 	}
+	if !s.recheckToken(w, r) {
+		return
+	}
 	updated, err := s.store.UpdateCollection(r.Context(), c.ID, p)
 	switch {
 	case errors.Is(err, store.ErrBadOrder):
@@ -250,9 +269,12 @@ func (s *Server) handleDeleteCollection(w http.ResponseWriter, r *http.Request) 
 
 // handleFork creates a new item from the request body with forked_from set.
 // Content is immutable, so "editing" a paste means forking it. Title, lang,
-// filename and visibility default to the original's.
+// filename and visibility default to the original's. Anyone who could open
+// the original by its link may fork it: nothing else of it is copied.
 func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
-	orig, ok := s.apiItem(w, r)
+	orig, ok := s.apiItemIf(w, r, func(r *http.Request, it *store.Item) bool {
+		return canSee(r, it) || (it.Visibility == store.Unlisted && !it.BurnAfterRead)
+	})
 	if !ok {
 		return
 	}
@@ -294,6 +316,9 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 	}
 	defer p.Close()
 	defer s.quotaLock(r)()
+	if !s.recheckToken(w, r) {
+		return
+	}
 	if msg := s.quotaError(r, p.Item.Size); msg != "" {
 		apiError(w, http.StatusRequestEntityTooLarge, "too_large", msg)
 		return

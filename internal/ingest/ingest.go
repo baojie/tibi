@@ -1,4 +1,4 @@
-// Package ingest implements the upload pipeline (PLAN A5): every upload,
+// Package ingest implements the upload pipeline: every upload,
 // regardless of transport, is spooled, classified, hashed and stored here.
 package ingest
 
@@ -167,8 +167,8 @@ func checkKind(k string) error {
 	return &BadRequestError{fmt.Sprintf("kind %q cannot be forced (allowed: text, file, encrypted)", k)}
 }
 
-// prepareEncrypted stores client-side encrypted content as opaque bytes
-// (PLAN A9): no sniffing, metadata stripping, thumbnails or indexing. The
+// prepareEncrypted stores client-side encrypted content as opaque bytes:
+// no sniffing, metadata stripping, thumbnails or indexing. The
 // file name, if a client sent one, is dropped: it belongs inside the
 // ciphertext. The language is a non-secret display hint.
 func (p *Pipeline) prepareEncrypted(pr *Prepared, n int64, o Options) (*Prepared, error) {

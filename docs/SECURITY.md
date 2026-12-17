@@ -24,10 +24,18 @@ details are in [DEPLOY.md](DEPLOY.md); the API rules in [API.md](API.md).
 - API tokens are 32 random characters, stored as SHA-256 hashes, compared
   in constant time, never logged. Scopes: `upload`, `delete`,
   `read_private`, `admin`.
-- **Private items** open on public URLs only with a `read_private` token
-  or a signed share link. In the API they exist only for tokens with
-  `read_private` and for the token that uploaded them. Give phones,
-  browser extensions and scripts `upload` only.
+- **Users.** Every token belongs to a user, and the API shows and changes
+  only that user's items, collections and uploads; another user's ID
+  answers like one that does not exist
+  ([DEPLOY.md](DEPLOY.md#several-users)). Scopes apply within the user. `admin` reaches across users:
+  keep it to the operator. Disabling a user stops all its tokens at once.
+  Users are isolated from each other, not from the operator, who can read
+  the database and the blobs. One thing users can learn of each other is
+  that a slug is taken.
+- **Private items** open on public URLs only with a `read_private` token of
+  their owner or a signed share link. In the API they exist only for the
+  owner's tokens with `read_private` and for the token that uploaded them.
+  Give phones, browser extensions and scripts `upload` only.
 - **Unlisted** items (the default) are public to anyone who has the link;
   IDs are 8 random characters (about 47 bits).
 - Signed share links are HMAC-SHA256 over the item ID and expiry with a
@@ -36,21 +44,20 @@ details are in [DEPLOY.md](DEPLOY.md); the API rules in [API.md](API.md).
   previewers do not consume them; cross-site reveals are refused). The
   revealer gets a 10-minute link to the content.
   Their content is not indexed for search, and in the API list and search
-  they appear only to `read_private` tokens and the token that uploaded
-  them.
+  they appear only to the owner's `read_private` tokens and the token that
+  uploaded them.
 
 ## Abuse and cost
 
-Per-token rate limit, upload size limits, per-token quotas (unfinished
-uploads included), daily bandwidth caps per item and per instance, hotlink
+Per-token rate limit, upload size limits, quotas per user and per token
+(unfinished uploads included), daily bandwidth caps per item and per instance, hotlink
 protection, bounded image decoding and conversion. Public pages are not
 rate limited by tibi; do that per IP in the reverse proxy.
 
 ## AI agents (MCP)
 
 An agent can be steered by text it reads (prompt injection), so `tibi mcp`
-gives it less than the CLI has
-([design](design/2026-11-21-security-hardening.md)):
+gives it less than the CLI has by default:
 
 - `upload_file` reads only files under the working directory (not when
   that is the home directory or `/`), the temp directory and directories

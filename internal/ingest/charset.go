@@ -17,7 +17,7 @@ import (
 )
 
 // candidate is a legacy charset we are willing to transcode from, with the
-// minimum chardet confidence required (PLAN A5 step 3).
+// minimum chardet confidence required.
 type candidate struct {
 	name    string
 	enc     encoding.Encoding

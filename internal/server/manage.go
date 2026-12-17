@@ -15,7 +15,7 @@ import (
 	"github.com/baojie/tibi/internal/units"
 )
 
-// handleList serves GET /api/v1/items?limit&cursor&kind&source.
+// handleList serves GET /api/v1/items?limit&cursor&kind&source&collection&all.
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 20
@@ -27,9 +27,13 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	acc, ok := listAccess(w, r)
+	if !ok {
+		return
+	}
 	items, next, err := s.store.ListItems(r.Context(), store.ListFilter{
 		Kind: q.Get("kind"), Source: q.Get("source"), Collection: q.Get("collection"), Limit: limit, Cursor: q.Get("cursor"),
-		Private: privateAccess(r),
+		Access: acc,
 	})
 	if errors.Is(err, store.ErrBadCursor) {
 		apiError(w, http.StatusBadRequest, "bad_request", "invalid cursor")
@@ -66,23 +70,56 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 // excerptChars is how much of a text item the list shows (a card's worth).
 const excerptChars = 300
 
-// privateAccess: private items are for tokens with read_private, and for
-// the token that uploaded them. A leaked upload-only token (a phone, a
-// browser extension) must not open everybody's private items.
-func privateAccess(r *http.Request) store.PrivateAccess {
+// listAccess says whose items a listing covers: the calling token's user's,
+// and of the private ones all with read_private, else only those the token
+// uploaded itself (a leaked upload-only token, from a phone or a browser
+// extension, must not open its user's private items). all=1 lifts this for
+// admin tokens; for others it answers 403 and returns false.
+func listAccess(w http.ResponseWriter, r *http.Request) (store.Access, bool) {
 	tok := tokenFrom(r.Context())
-	return store.PrivateAccess{All: tok.Has(store.ScopeReadPrivate), OwnToken: tok.ID}
+	if truthy(r.URL.Query().Get("all")) {
+		if !tok.Has(store.ScopeAdmin) {
+			apiError(w, http.StatusForbidden, "forbidden", "all=1 requires scope admin")
+			return store.Access{}, false
+		}
+		return store.Access{All: true}, true
+	}
+	return store.Access{UserID: tok.UserID, Private: tok.Has(store.ScopeReadPrivate), TokenID: tok.ID}, true
 }
 
-// canSee reports whether the calling token may see the item at all.
+// owns reports whether the row (an item or collection of user userID) is
+// the calling token's user's. Being admin does not make it so.
+func owns(tok *store.Token, userID int64) bool {
+	return tok.UserID != 0 && tok.UserID == userID
+}
+
+// mayRead reports whether the token may see a row of user userID uploaded
+// by token tokenID, private or not (see listAccess).
+func mayRead(tok *store.Token, userID, tokenID int64) bool {
+	return tok.Has(store.ScopeAdmin) || (owns(tok, userID) && (tok.Has(store.ScopeReadPrivate) || tok.ID == tokenID))
+}
+
+// canSee reports whether the calling token may use the item in the API.
 func canSee(r *http.Request, it *store.Item) bool {
-	p := privateAccess(r)
-	return it.Visibility != store.Private || p.All || it.TokenID == p.OwnToken
+	tok := tokenFrom(r.Context())
+	return mayRead(tok, it.UserID, it.TokenID) || (owns(tok, it.UserID) && it.Visibility != store.Private)
 }
 
-// apiItem loads the live item named by the {id} path value; private items
-// the token may not see answer 404, like ones that do not exist.
+// canSeeCollection is canSee for collections.
+func canSeeCollection(r *http.Request, c *store.Collection) bool {
+	tok := tokenFrom(r.Context())
+	return mayRead(tok, c.UserID, c.TokenID) || (owns(tok, c.UserID) && c.Visibility != store.Private)
+}
+
+// apiItem loads the live item named by the {id} path value; other users'
+// items and private ones the token may not see answer 404, like ones that
+// do not exist.
 func (s *Server) apiItem(w http.ResponseWriter, r *http.Request) (*store.Item, bool) {
+	return s.apiItemIf(w, r, canSee)
+}
+
+// apiItemIf is apiItem with another rule for who may use the item.
+func (s *Server) apiItemIf(w http.ResponseWriter, r *http.Request, allowed func(*http.Request, *store.Item) bool) (*store.Item, bool) {
 	itemID := r.PathValue("id")
 	if !id.Valid(itemID) {
 		apiError(w, http.StatusNotFound, "not_found", "no such item")
@@ -97,7 +134,7 @@ func (s *Server) apiItem(w http.ResponseWriter, r *http.Request) (*store.Item, b
 		s.internal(w, "get item", err)
 		return nil, false
 	}
-	if !canSee(r, it) {
+	if !allowed(r, it) {
 		apiError(w, http.StatusNotFound, "not_found", "no such item")
 		return nil, false
 	}
@@ -185,9 +222,12 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 			p.Slug = &v
 		}
 	}
+	if !s.recheckToken(w, r) {
+		return
+	}
 	updated, err := s.store.UpdateItem(r.Context(), it.ID, p)
 	switch {
-	case errors.Is(err, store.ErrSlugInvalid):
+	case errors.Is(err, store.ErrSlugInvalid), errors.Is(err, store.ErrSlugTaken):
 		apiError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		apiError(w, http.StatusNotFound, "not_found", "no such item")
@@ -211,7 +251,7 @@ type SearchHitJSON struct {
 	Snippet string `json:"snippet,omitempty"`
 }
 
-// handleSearch serves GET /api/v1/search?q&kind&limit&cursor.
+// handleSearch serves GET /api/v1/search?q&kind&limit&cursor&all.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 20
@@ -228,9 +268,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "bad_request", "query too long")
 		return
 	}
+	acc, ok := listAccess(w, r)
+	if !ok {
+		return
+	}
 	hits, next, err := s.store.Search(r.Context(), store.SearchFilter{
 		Query: query, Kind: q.Get("kind"), Limit: limit, Cursor: q.Get("cursor"),
-		Private: privateAccess(r),
+		Access: acc,
 	})
 	switch {
 	case errors.Is(err, store.ErrBadQuery), errors.Is(err, store.ErrBadCursor),

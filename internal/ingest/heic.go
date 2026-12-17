@@ -13,7 +13,7 @@ import (
 )
 
 // Converter turns HEIC/HEIF into JPEG with an external tool: no mature
-// pure-Go HEIC decoder exists (PLAN A5).
+// pure-Go HEIC decoder exists.
 type Converter struct {
 	Name string // vips, heif-convert, magick, or a custom command path
 	path string

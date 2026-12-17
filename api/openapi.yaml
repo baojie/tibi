@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: tibi API
-  version: 0.1.5
+  version: 0.2.0
   description: |
     tibi (题壁) is a self-hosted image host and pastebin: upload an image, a
     text or code snippet, or any file, and get back a URL to share.
@@ -14,11 +14,17 @@ info:
     scopes: `upload` (upload, list, search, view metadata, change metadata),
     `delete`, `read_private` (see private items) and `admin` (all of them).
 
-    **Private items** are visible through this API only to tokens with
-    `read_private` and to the token that uploaded them; to any other token
-    they do not exist (404, absent from lists and search, hidden inside
-    collections). Their public URLs need a `read_private` token or a signed
-    share link. So a token kept on a
+    **Users.** Every token belongs to a user, and this API shows and changes
+    only what that user's tokens uploaded: anything else answers like an ID
+    that does not exist (404, absent from lists and search). `admin` tokens
+    may use any ID; their lists still show their own user's items unless
+    asked for everybody's with `all=1`. Links are for anyone: a public URL
+    of an unlisted item needs no token.
+
+    **Private items** are visible through this API only to their user's
+    tokens with `read_private` and to the token that uploaded them; to any
+    other token they do not exist. Their public URLs need a `read_private`
+    token of the same user or a signed share link. So a token kept on a
     phone or in a browser extension with just `upload` cannot read the
     owner's private items if it leaks.
 
@@ -35,7 +41,7 @@ info:
     or the whole instance used up its daily bandwidth allowance; view pages
     stay available and explain. With `allowed_referers` set, images, video
     and audio embedded by other sites answer `403`. Uploads beyond a
-    token's quota answer `413`.
+    user's or a token's quota answer `413`.
 
     **Public URLs** (not part of this API) are fixed forever:
     `/{id}` view page, `/{id}.{ext}` raw bytes for embedding, `/{id}/raw`,
@@ -149,7 +155,7 @@ paths:
       operationId: whoami
       responses:
         "200":
-          description: The token's name, scopes and quota.
+          description: The token's name, scopes and quota, and its user.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Whoami" }
@@ -212,22 +218,22 @@ paths:
           schema: { type: string }
         - name: visibility
           in: query
-          description: "`private` items are served only to tokens with `read_private`."
+          description: "`private` items are served only to the owner's tokens with `read_private`."
           schema: { type: string, enum: [unlisted, private], default: unlisted }
         - name: slug
           in: query
-          description: "Short link `/s/{slug}`: 3–64 characters of `a-z`, `0-9` and `-`, not a reserved word. Moves from any item that had it. Single-file uploads only."
+          description: "Short link `/s/{slug}`: 3–64 characters of `a-z`, `0-9` and `-`, not a reserved word. Moves from any item of yours that had it; `400` while another user's item has it. Single-file uploads only."
           schema: { type: string }
         - name: burn_after_read
           in: query
-          description: Delete the item when it is first revealed by a visitor without a `read_private` token.
+          description: Delete the item when it is first revealed by a visitor without a `read_private` token of the owner.
           schema: { type: string, enum: ["0", "1", "true", "false"] }
         - { name: source, in: query, schema: { type: string }, description: "Client tag, e.g. `cli`, `chrome`, `adseen`." }
-        - { name: source_url, in: query, schema: { type: string, format: uri, maxLength: 2048 }, description: "Where the content came from (an image's address, the page a text was taken from): an http(s) URL. Returned only to the uploading token and `read_private` tokens; never on public pages." }
+        - { name: source_url, in: query, schema: { type: string, format: uri, maxLength: 2048 }, description: "Where the content came from (an image's address, the page a text was taken from): an http(s) URL. Returned only to the uploading token and its user's `read_private` tokens; never on public pages." }
         - { name: meta, in: query, schema: { type: string }, description: "Client metadata (a JSON object as text)." }
         - name: collection
           in: query
-          description: "`new` puts all uploaded files into a new collection, in order; a collection ID appends them to it. The response is then a CollectionUpload. Not allowed with `burn_after_read`."
+          description: "`new` puts all uploaded files into a new collection, in order; the ID of one of your collections appends them to it. The response is then a CollectionUpload. Not allowed with `burn_after_read`."
           schema: { type: string }
         - { name: collection_title, in: query, schema: { type: string }, description: "Title of the new collection (with `collection=new`)." }
       requestBody:
@@ -273,8 +279,9 @@ paths:
       tags: [items]
       summary: List items, newest first
       operationId: listItems
-      description: Live items (not deleted or expired), including private ones. Requires scope `upload`.
+      description: Your user's live items (not deleted or expired), including private ones the token may see. Requires scope `upload`.
       parameters:
+        - { $ref: "#/components/parameters/all" }
         - { $ref: "#/components/parameters/limit" }
         - { $ref: "#/components/parameters/cursor" }
         - { $ref: "#/components/parameters/kind" }
@@ -297,7 +304,7 @@ paths:
       tags: [items]
       summary: Item metadata
       operationId: getItem
-      description: Any visibility. Requires scope `upload`.
+      description: Any visibility, your user's items only. Requires scope `upload`.
       responses:
         "200":
           description: The item.
@@ -315,7 +322,8 @@ paths:
       description: |
         Content is immutable. Only these fields can be set: `title`, `lang`
         (text items), `visibility`, `expires` (relative to now, or `never`)
-        and `slug` (an empty string removes it). Any other field is
+        and `slug` (an empty string removes it; one that another user's item
+        has is refused). Any other field is
         rejected. Requires scope `upload`; making the item expire sooner
         than it would (including giving a never-expiring item an expiry)
         deletes it early, so that also requires scope `delete`.
@@ -394,7 +402,9 @@ paths:
         The request body is the new content, as in a raw-body upload. The
         new item gets `forked_from` = the original's ID; the original is
         unchanged. `title`, `filename`, `lang` and `visibility` default to
-        the original's; forks of text stay text. Requires scope `upload`.
+        the original's; forks of text stay text. The original may be another
+        user's if its link is open to anyone (unlisted, not burn-after-read).
+        Requires scope `upload`.
       parameters:
         - { name: title, in: query, schema: { type: string } }
         - { name: filename, in: query, schema: { type: string } }
@@ -424,7 +434,7 @@ paths:
       tags: [collections]
       summary: Create a collection
       operationId: createCollection
-      description: Optionally gathers existing items, in the given order (items already in another collection are rejected). Requires scope `upload`.
+      description: Optionally gathers existing items of yours, in the given order (items already in another collection are rejected). Requires scope `upload`.
       requestBody:
         content:
           application/json:
@@ -450,8 +460,9 @@ paths:
       tags: [collections]
       summary: List collections, newest first
       operationId: listCollections
-      description: Requires scope `upload`.
+      description: Your user's collections. Requires scope `upload`.
       parameters:
+        - { $ref: "#/components/parameters/all" }
         - { $ref: "#/components/parameters/limit" }
         - { $ref: "#/components/parameters/cursor" }
       responses:
@@ -542,7 +553,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "413": { description: Larger than max_resumable_bytes or the token's quota (text/plain). }
+        "413": { description: Larger than max_resumable_bytes or what the user's or token's quota leaves (text/plain). }
   /api/v1/uploads/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -605,7 +616,7 @@ paths:
       summary: Full-text search
       operationId: search
       description: |
-        Finds live items whose title, filename or text contain **every**
+        Finds your user's live items whose title, filename or text contain **every**
         word of `q`, newest first. Words of three or more characters match
         anywhere, including inside identifiers (`Upload` finds
         `handleUpload`); shorter words match word starts. Chinese, Japanese
@@ -614,6 +625,7 @@ paths:
         scope `upload`.
       parameters:
         - { name: q, in: query, required: true, schema: { type: string, maxLength: 500 } }
+        - { $ref: "#/components/parameters/all" }
         - { $ref: "#/components/parameters/kind" }
         - { $ref: "#/components/parameters/limit" }
         - { $ref: "#/components/parameters/cursor" }
@@ -634,6 +646,11 @@ components:
       scheme: bearer
       description: "API token: `tibi_` followed by 32 letters and digits."
   parameters:
+    all:
+      name: all
+      in: query
+      description: "`1`: everybody's, not only your user's. Requires scope `admin` (`403` without)."
+      schema: { type: string, enum: ["0", "1", "true", "false"] }
     limit:
       name: limit
       in: query
@@ -654,7 +671,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
-      description: The token is missing, invalid or revoked.
+      description: The token is missing, invalid or revoked, or its user is disabled.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -676,7 +693,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     TooLarge:
-      description: The upload exceeds `max_upload_bytes`, or the token's upload quota (`message` gives the numbers).
+      description: The upload exceeds `max_upload_bytes`, or the user's or token's upload quota (`message` gives the numbers).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -701,14 +718,17 @@ components:
     Whoami:
       type: object
       additionalProperties: false
-      required: [name, scopes, quota_bytes, used_bytes]
+      required: [name, scopes, quota_bytes, used_bytes, user, user_quota_bytes, user_used_bytes]
       properties:
         name: { type: string }
-        used_bytes: { type: integer, description: Total size of the live items this token uploaded (what the quota counts). }
+        used_bytes: { type: integer, description: Total size of the live items this token uploaded (what its own quota counts). }
+        user: { type: string, description: Name of the user the token belongs to. }
+        user_quota_bytes: { type: [integer, "null"], description: "Upload quota over all tokens of the user; null for unlimited." }
+        user_used_bytes: { type: integer, description: Total size of the live items all tokens of the user uploaded. }
         scopes:
           type: array
           items: { type: string, enum: [upload, read_private, delete, admin] }
-        quota_bytes: { type: [integer, "null"], description: Upload quota in bytes; null for unlimited. }
+        quota_bytes: { type: [integer, "null"], description: "Upload quota of this token alone, in bytes; null for none." }
     Item:
       type: object
       additionalProperties: false
@@ -741,7 +761,8 @@ components:
         forked_from: { type: string, description: ID of the item this one is a new version of. }
         burn_after_read: { type: boolean }
         source: { type: string }
-        source_url: { type: string, format: uri, description: "Where it came from (see the upload option). Only for the token that uploaded it and `read_private` tokens." }
+        source_url: { type: string, format: uri, description: "Where it came from (see the upload option). Only for the token that uploaded it and its user's `read_private` tokens." }
+        user: { type: string, description: "Name of the user it belongs to. Only for `admin` tokens." }
         view_count: { type: integer }
         expires_at: { type: [integer, "null"], description: Unix seconds; null for never. }
         created_at: { type: integer, description: Unix seconds. }
@@ -755,7 +776,7 @@ components:
     Stats:
       type: object
       additionalProperties: false
-      required: [items, items_by_kind, logical_bytes, storage_bytes, bytes_served_total, bytes_served_today, collections, tokens, top_items]
+      required: [items, items_by_kind, logical_bytes, storage_bytes, bytes_served_total, bytes_served_today, collections, users, tokens, top_items]
       properties:
         items: { type: integer, description: Live items. }
         items_by_kind: { type: object, description: "Live items per kind, e.g. `{\"image\": 12}`." }
@@ -764,7 +785,8 @@ components:
         bytes_served_total: { type: integer }
         bytes_served_today: { type: integer, description: Since midnight UTC; what daily caps count. }
         collections: { type: integer }
-        tokens: { type: integer, description: Active (not revoked) tokens. }
+        users: { type: integer, description: Users that are not disabled. }
+        tokens: { type: integer, description: Active tokens (not revoked; user not disabled). }
         top_items:
           type: array
           items:
@@ -793,6 +815,7 @@ components:
         id: { type: string, pattern: "^[0-9A-Za-z]{8}$" }
         url: { type: string, format: uri, description: "The collection page, `/c/{id}`." }
         title: { type: string }
+        user: { type: string, description: "Name of the user it belongs to. Only for `admin` tokens." }
         visibility: { type: string, enum: [unlisted, private] }
         item_count: { type: integer }
         expires_at: { type: [integer, "null"] }

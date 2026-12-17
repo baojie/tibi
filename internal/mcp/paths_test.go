@@ -11,7 +11,7 @@ import (
 
 // TestPathPolicy: an agent may upload from the project, the temp directory
 // and directories the user allowed — never keys, credentials, hidden files,
-// or anything a symlink smuggles in (design 2026-11-21 §1).
+// or anything a symlink smuggles in.
 func TestPathPolicy(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")

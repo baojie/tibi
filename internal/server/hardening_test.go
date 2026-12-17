@@ -9,8 +9,7 @@ import (
 )
 
 // TestBurnNotSearchable: another device's upload token must not read a
-// burn-after-read paste through search, nor learn its ID from the list
-// (design 2026-11-21 §5).
+// burn-after-read paste through search, nor learn its ID from the list.
 func TestBurnNotSearchable(t *testing.T) {
 	e := testutil.New(t, nil)
 	owner := e.Token("laptop", "upload")
@@ -47,7 +46,7 @@ func TestBurnNotSearchable(t *testing.T) {
 }
 
 // TestUploadIntoPrivateCollection: a token that cannot see a private
-// collection cannot add to it or learn about it (design 2026-11-21 §6).
+// collection cannot add to it or learn about it.
 func TestUploadIntoPrivateCollection(t *testing.T) {
 	e := testutil.New(t, nil)
 	owner := e.Token("laptop", "upload")

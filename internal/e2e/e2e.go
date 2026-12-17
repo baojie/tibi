@@ -1,4 +1,4 @@
-// Package e2e implements tibi's end-to-end encrypted item format (PLAN A9).
+// Package e2e implements tibi's end-to-end encrypted item format.
 // The server only ever stores the ciphertext; the key travels in the URL
 // fragment (#k=…), which browsers never send to the server.
 //

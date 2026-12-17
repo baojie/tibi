@@ -182,7 +182,7 @@ func TestResumableProtocol(t *testing.T) {
 		t.Fatalf("no token: %d", r.StatusCode)
 	}
 	q := int64(5)
-	quotaTok, _, _ := e.Instance.Store.CreateToken(context.Background(), "q", []string{"upload"}, &q)
+	quotaTok, _, _ := e.Instance.Store.CreateToken(context.Background(), 1, "q", []string{"upload"}, &q)
 	if r := tusCreate(t, e, quotaTok, "10", nil); r.StatusCode != 413 {
 		t.Fatalf("over quota: %d", r.StatusCode)
 	}
@@ -235,7 +235,7 @@ func TestResumableCleanup(t *testing.T) {
 func TestResumableQuota(t *testing.T) {
 	e := testutil.New(t, nil)
 	q := int64(1000)
-	tok, _, err := e.Instance.Store.CreateToken(context.Background(), "q", []string{"upload"}, &q)
+	tok, _, err := e.Instance.Store.CreateToken(context.Background(), 1, "q", []string{"upload"}, &q)
 	if err != nil {
 		t.Fatal(err)
 	}

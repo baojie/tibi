@@ -1,5 +1,5 @@
 // Package usage counts views and bytes served, enforces daily bandwidth
-// caps, and writes the counts to the database in batches (PLAN A8.10).
+// caps, and writes the counts to the database in batches.
 package usage
 
 import (

@@ -36,14 +36,14 @@ func TestMigrationsIdempotent(t *testing.T) {
 func TestTokens(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	secret, tok, err := s.CreateToken(ctx, "a", []string{ScopeUpload}, nil)
+	secret, tok, err := s.CreateToken(ctx, InitialUserID, "a", []string{ScopeUpload}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(secret) != len(TokenPrefix)+32 {
 		t.Fatalf("token length %d", len(secret))
 	}
-	if _, _, err := s.CreateToken(ctx, "a", []string{ScopeUpload}, nil); err == nil {
+	if _, _, err := s.CreateToken(ctx, InitialUserID, "a", []string{ScopeUpload}, nil); err == nil {
 		t.Fatal("duplicate name accepted")
 	}
 	got, err := s.Authenticate(ctx, secret)
@@ -65,7 +65,7 @@ func TestTokens(t *testing.T) {
 	if err := s.RevokeToken(ctx, "a"); err == nil {
 		t.Fatal("double revoke succeeded")
 	}
-	admin, _, _ := s.CreateToken(ctx, "root", []string{ScopeAdmin}, nil)
+	admin, _, _ := s.CreateToken(ctx, InitialUserID, "root", []string{ScopeAdmin}, nil)
 	at, _ := s.Authenticate(ctx, admin)
 	if !at.Has(ScopeDelete) {
 		t.Fatal("admin should imply all scopes")
@@ -85,7 +85,7 @@ func TestParseScopes(t *testing.T) {
 func TestExpiredAndDeletedHidden(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	_, tok, _ := s.CreateToken(ctx, "a", []string{ScopeUpload}, nil)
+	_, tok, _ := s.CreateToken(ctx, InitialUserID, "a", []string{ScopeUpload}, nil)
 	past := time.Now().Add(-time.Minute).Unix()
 	it := &Item{Kind: KindFile, Mime: "text/plain", Ext: "txt", Size: 1, SHA256: "00", TokenID: tok.ID, ExpiresAt: &past}
 	if err := s.CreateItem(ctx, it); err != nil {
@@ -110,7 +110,7 @@ func TestMigrationSourceURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	_, tok, err := s.CreateToken(ctx, "a", []string{ScopeUpload}, nil)
+	_, tok, err := s.CreateToken(ctx, InitialUserID, "a", []string{ScopeUpload}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,8 @@ func TestMigrationSourceURL(t *testing.T) {
 	num := add(`{"page_url":42}`)
 	none := add("")
 	// Back to schema 7, as an older server left it.
-	for _, q := range []string{`ALTER TABLE items DROP COLUMN source_url`, `DELETE FROM schema_migrations WHERE version = 8`} {
+	for _, q := range []string{`DROP INDEX tokens_user_id`, `ALTER TABLE tokens DROP COLUMN user_id`, `DROP TABLE users`,
+		`ALTER TABLE items DROP COLUMN source_url`, `DELETE FROM schema_migrations WHERE version >= 8`} {
 		if _, err := s.DB().ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}

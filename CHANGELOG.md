@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0 the API may change
 between minor versions, but the public URL scheme is frozen from 0.0.1.
 
+## [0.2.0] — Several users on one instance
+
+![Adding a user with a quota and a token; each user's token lists only that user's items](docs/screenshots/v0.2.0.png)
+
+### Added
+- Users ([how it works](docs/DEPLOY.md#several-users)): every token belongs
+  to one, and a user can have several tokens. `tibi admin user add | list |
+  quota | disable | enable`, `tibi admin token create --user NAME`.
+  Disabling a user stops all its tokens at once; its items and their links
+  stay. `token assign` is for tokens created while rolled back to 0.1.x.
+- Quotas per user, over all its tokens; a token's own quota still applies on
+  top.
+- API: `whoami` reports `user`, `user_quota_bytes` and `user_used_bytes`;
+  `stats` and `/metrics` count users; `all=1` lists, searches and lists
+  collections of every user, for `admin` tokens, whose answers also carry
+  each item's `user`.
+- Export archives contain the users. Older archives import into the initial
+  user.
+- Documentation: a step-by-step
+  [installation guide in Chinese](docs/INSTALL.zh.md), a
+  [Chinese README](README.zh.md), and settings to copy for each kind of
+  [storage](README.md#storage-backends).
+
+### Changed
+- The API covers only the calling token's user: lists, search, metadata,
+  changes, deletion, share links, collections. `read_private` opens only
+  that user's private items, on public URLs too. `admin` tokens can use any
+  item by ID, but list their own user's items unless asked with `all=1`.
+- Anyone's item can be forked if its link is open to anyone, but not
+  gathered into a collection; a slug cannot be taken from another user's
+  item (`400`).
+- An upload or change under way does not go through once its token is
+  revoked or its user disabled.
+- Migration 0009: everything that exists goes to the initial user `owner`;
+  existing tokens work as before. See
+  [DEPLOY.md](docs/DEPLOY.md#several-users) before rolling back.
+
+### Fixed
+- A refused import no longer leaves files or the archive's share-link key
+  behind: everything is checked before anything is written.
+
 ## [0.1.5] — Where each item came from
 
 ![Recent items with the source of each item, seen only by its owner](docs/screenshots/v0.1.5.png)
@@ -44,7 +85,7 @@ between minor versions, but the public URL scheme is frozen from 0.0.1.
   now. `thumbnail_url` is set for every PNG, JPEG, GIF and WebP image up
   to 100 MiB (404 when none can be made).
 - `tibi mcp` limits what an agent can publish
-  ([design](docs/design/2026-11-21-security-hardening.md)):
+  ([SECURITY.md](docs/SECURITY.md)):
   `upload_file` only reads files under the working directory (not when that
   is `$HOME` or `/`), the temp directory and directories allowed with
   `--allow-dir` / `TIBI_MCP_ALLOW_DIRS`; files under `~/.ssh`, `~/.config`,
@@ -103,7 +144,7 @@ between minor versions, but the public URL scheme is frozen from 0.0.1.
 
 ![A private item hidden from an upload-only token, a signed link opening it, and the per-token rate limit](docs/screenshots/v0.1.0.png)
 
-Everything PLAN.md set out to build, reviewed and hardened: image hosting
+Everything tibi set out to be, reviewed and hardened: image hosting
 and pastes, S3/Backblaze B2 storage, media and HEIC, search, collections,
 encrypted pastes, resumable uploads, cost controls, and clients for the
 command line, the web, Chrome, Android, ShareX/Flameshot/PicGo, ACDSeeN
@@ -111,8 +152,7 @@ and AI agents (MCP). No new features in this release: an independent
 security review of the server (A8) and the end-to-end encryption (A9),
 its fixes (below, each re-verified by the reviewers), a full regression
 on local disk, an S3-compatible store and a real Backblaze B2 bucket, the
-documentation, and the license (AGPL-3.0-only). `docs/ACCEPTANCE.md`
-records how every acceptance criterion of 0.0.1–0.0.17 is checked.
+documentation, and the license (AGPL-3.0-only).
 
 ### Security
 Fixes from an independent review of the security model (A8) and the
@@ -136,7 +176,7 @@ end-to-end encryption (A9); see `docs/SECURITY.md`.
   counting) and are checked atomically with the commit — under a lock per
   token — and again when a resumable upload completes.
 - Per-token API rate limit (`rate_limit`, `rate_burst`; 429 with
-  `Retry-After`), as PLAN A8.7 always specified.
+  `Retry-After`), as always intended.
 - Image decompression bombs: thumbnails are limited by estimated decoded
   bytes (a 16-bit 9999×9999 PNG decoded to 800 MB; progressive JPEGs are
   recognised and counted with their coefficients) and made one at a time; HEIC
@@ -169,8 +209,7 @@ end-to-end encryption (A9); see `docs/SECURITY.md`.
 - Shortening `expires` needs scope `delete`.
 
 ### Added
-- `docs/SECURITY.md` (security model and reporting), `docs/ACCEPTANCE.md`
-  (every acceptance criterion and where it is checked), `LICENSE`
+- `docs/SECURITY.md` (security model and reporting), `LICENSE`
   (AGPL-3.0-only).
 
 ### Changed
@@ -183,8 +222,7 @@ end-to-end encryption (A9); see `docs/SECURITY.md`.
 
 ![ACDSeeN's context menu with Upload to tibi, and the collection link in its status bar](docs/screenshots/v0.0.17.png)
 
-PLAN's "adseen" turned out to be ACDSeeN, a desktop image viewer with no
-database, so the integration is an upload action rather than an asset
+ACDSeeN is a desktop image viewer with no database, so the integration is an upload action rather than an asset
 pipeline: there are no records to store links back into.
 
 ### Added

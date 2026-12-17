@@ -22,7 +22,7 @@ type Class struct {
 	MaybeText bool
 }
 
-// imageMimes are rendered as images (PLAN A5 step 3).
+// imageMimes are rendered as images.
 var imageMimes = map[string]string{
 	"image/png":  "png",
 	"image/jpeg": "jpg",
@@ -32,7 +32,7 @@ var imageMimes = map[string]string{
 }
 
 // activeByExt maps extensions of active content to their type; these are
-// always stored as kind file and never rendered (PLAN A8.1).
+// always stored as kind file and never rendered.
 var activeByExt = map[string]string{
 	"html":  "text/html",
 	"htm":   "text/html",
