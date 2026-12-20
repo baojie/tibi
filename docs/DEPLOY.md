@@ -60,6 +60,7 @@ data_dir = "/var/lib/tibi"          # SQLite DB, temp files, and fs blobs
 default_expires = "never"
 max_upload_bytes = 52428800
 blob_delivery = "proxy"             # proxy | redirect (see below)
+public_max_age = 3600               # seconds caches may keep a public item
 
 [storage]
 backend = "fs"                      # fs | s3
@@ -67,6 +68,18 @@ backend = "fs"                      # fs | s3
 
 The metadata database is always local (`data_dir/tibi.db`), even when blobs
 live in object storage.
+
+### Caches and CDNs (`public_max_age`)
+
+Browsers and CDNs in front (Cloudflare and the like) may keep a public
+item's file for `public_max_age` seconds, one hour by default, so a file
+seen once is not fetched again for an hour. That is also how long a deleted
+item, or one made private, can still open from such a cache; tibi cannot
+reach into caches to remove it sooner. Set a shorter time if that matters
+more than the extra requests (`0`: caches must ask every time, and get a
+quick `304` if nothing changed), or purge the URL in your CDN when you
+delete something by mistake. Private and burn-after-read items, error
+answers such as `404`, and all `/api/` answers are never cached.
 
 ### Browser clients on other origins (`cors_origins`)
 
@@ -163,9 +176,11 @@ and tibi's code. If you try it, start with an empty bucket and tell us.
 - Keep `use_path_style = false`: OSS only takes the bucket in the host name.
 - Leave versioning off for the bucket. OSS does not document listing versions
   through the S3 API, so tibi might not remove old versions.
-- Accounts opened since 2025-03-20 may not reach objects in mainland China
-  regions through the public `aliyuncs.com` address, only through a domain
-  of their own bound to the bucket, which tibi does not support yet.
+- tibi cannot reach a bucket through a domain of your own bound to it, only
+  through the `aliyuncs.com` addresses above. We read that newer accounts
+  in mainland China regions may have to use such a domain, but could not
+  confirm it in Alibaba's documentation; if your account is one of them,
+  tibi will not work with it yet.
 
 #### Versioned buckets (Backblaze B2 default)
 

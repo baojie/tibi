@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set at build time via -ldflags "-X tibi/internal/app.Version=...".
-var Version = "0.2.0"
+var Version = "0.2.1"
 
 // Instance is an opened data directory.
 type Instance struct {

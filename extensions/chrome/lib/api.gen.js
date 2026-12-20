@@ -1,4 +1,4 @@
-// Generated from api/openapi.yaml (tibi API 0.2.0) by `go run ./tools/apidoc -js`. Do not edit.
+// Generated from api/openapi.yaml (tibi API 0.2.1) by `go run ./tools/apidoc -js`. Do not edit.
 
 /**
  * @typedef {Object} Collection

@@ -362,6 +362,8 @@ sudo deluser --system tibi
 
 **硬盘快满了。** `sudo -u tibi tibi admin stats` 看用了多少。`tibi ls` 找出不要的，`tibi rm ID` 删掉。删除的条目一天后才真正清出硬盘。长期的办法是缩短 `default_expires`、设用户上限，或改用对象存储。
 
+**删掉的文件，别人还能打开一会儿。** 浏览器和 CDN（比如 Cloudflare）会把公开的文件存一段时间，默认最多 1 小时，过后自然失效。想缩短，在 `server.toml` 里加 `public_max_age = 600`（单位秒）后重启。用了 Cloudflare 而且急着撤下的，到 Cloudflare 后台按网址清缓存。私有条目从来不会被缓存。
+
 **会被搜索引擎收录吗？** 不会，tibi 要求搜索引擎不收录。但链接等于钥匙，拿到的人都能看。不想这样就设成私有（`tibi up -p`），或加密上传（`tibi up --encrypt`），加密后连服务器上也看不到内容。
 
 ## 附录 A：文件放到对象存储
@@ -384,7 +386,7 @@ sudo deluser --system tibi
   - `endpoint` 要用 `s3.oss-地域.aliyuncs.com`，不是平常的 `oss-地域.aliyuncs.com`；服务器在同一地域时用内网地址 `s3.oss-地域-internal.aliyuncs.com`。必须走 HTTPS，不要写 `http://`。
   - `use_path_style` 必须是 `false`。
   - 存储桶不要开版本控制，否则删掉的文件可能还占着空间、继续计费。
-  - 2025 年 3 月 20 日以后新开通 OSS 的账号，在中国内地地域不能用默认的公网域名读写文件，要给存储桶绑定自己的域名，而 tibi 目前不支持这种域名。
+  - tibi 只能通过上面那种 `aliyuncs.com` 地址连存储桶，不支持给存储桶绑定的自有域名。有说法称较新的账号在中国内地地域必须用自有域名，我们在阿里云文档里没能核实；如果你的账号是这样，tibi 暂时用不了。
 
 ### 配置步骤
 

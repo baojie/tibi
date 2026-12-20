@@ -1,4 +1,4 @@
-# tibi API 0.2.0
+# tibi API 0.2.1
 
 <!-- Generated from api/openapi.yaml by `go run ./tools/apidoc`. Do not edit. -->
 

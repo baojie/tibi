@@ -1,7 +1,7 @@
 #!/bin/sh
 # Print the release notes for a version: its CHANGELOG.md section, with
-# the screenshot linked absolutely (release pages do not resolve
-# repository paths).
+# repository paths made absolute at the version's tag (release pages do not
+# resolve them): pictures to raw/, pages to blob/.
 #
 #   scripts/release-notes.sh 0.1.0 [OWNER/REPO]
 #
@@ -15,7 +15,8 @@ awk -v h="## [$ver]" '
   on && /^## \[/ { exit }
   on { print }
 ' CHANGELOG.md |
-  sed "s#](docs/#](https://github.com/$repo/raw/HEAD/docs/#g" |
+  sed -E "s#\]\((docs/[^)]*\.(png|jpg|gif|webp))\)#](https://github.com/$repo/raw/v$ver/\1)#g;
+          s#\]\(((docs/)?[A-Za-z0-9_./-]+\.md(\#[^)]*)?)\)#](https://github.com/$repo/blob/v$ver/\1)#g" |
   sed '/./,$!d' > "${TMPDIR:-/tmp}/notes.$$"
 if [ ! -s "${TMPDIR:-/tmp}/notes.$$" ]; then
   echo "no CHANGELOG.md section for $ver" >&2

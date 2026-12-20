@@ -396,20 +396,22 @@ func (s *Server) redirectBlob(w http.ResponseWriter, r *http.Request, it *store.
 	return true
 }
 
-// rawCacheControl lets public, permanent content be cached forever, while
-// private, burn-after-read and expiring content is not cached past its life.
+// rawCacheControl lets caches keep a public item for public_max_age (not
+// longer: an item deleted or made private must disappear from CDNs and
+// browsers soon), and private and burn-after-read items not at all.
+// Expiring items are not cached past their life.
 func (s *Server) rawCacheControl(it *store.Item) string {
 	if it.Visibility == store.Private || it.BurnAfterRead {
 		return "private, no-store"
 	}
+	age := s.cfg.PublicMaxAge
 	if it.ExpiresAt != nil {
-		left := *it.ExpiresAt - s.store.Now().Unix()
-		if left < 0 {
-			left = 0
-		}
-		return "public, max-age=" + strconv.FormatInt(min(left, 31536000), 10)
+		age = min(age, max(*it.ExpiresAt-s.store.Now().Unix(), 0))
 	}
-	return "public, max-age=31536000, immutable"
+	if age == 0 {
+		return "no-cache"
+	}
+	return "public, max-age=" + strconv.FormatInt(age, 10)
 }
 
 func downloadName(it *store.Item) string {

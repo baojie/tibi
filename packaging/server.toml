@@ -8,6 +8,7 @@ data_dir = "/var/lib/tibi"
 default_expires = "never"
 max_upload_bytes = 52428800
 blob_delivery = "proxy"              # proxy | redirect
+# public_max_age = 3600              # seconds browsers and CDNs may keep a public item
 convert_heic = true
 heic_converter = "auto"              # vips, heif-convert or magick, if installed
 

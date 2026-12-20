@@ -4,7 +4,7 @@
 #
 #   scripts/screenshots/run.sh [VERSION...]     # default: all
 #
-# Builds tibi, runs throwaway servers on 127.0.0.1:18100–18106 with demo
+# Builds tibi, runs throwaway servers on 127.0.0.1:18100–18107 with demo
 # data, records real terminal sessions and takes the pictures with headless
 # Chrome. Needs Node ≥ 22, Chrome, ImageMagick, ffmpeg, jq and Docker (an
 # S3 gateway for 0.0.5, the tibi image for 0.0.11). The extension (0.0.15,
@@ -384,6 +384,24 @@ if wanted 0.2.0; then
   unset TIBI_DATA_DIR
   rm -f "$demo/alice.token"
   scene "{\"out\":\"$out/v0.2.0.png\",\"term\":\"$work/t/v0.2.0.txt\",\"title\":\"several users on one instance\",\"width\":1100}"
+fi
+
+# 0.2.1 — no cache keeps a "not found": a private item opens for its owner
+# even after someone without a token asked for it first.
+if wanted 0.2.1; then
+  start cache 18107
+  ct=$(token cache 18107 upload,delete,read_private my-laptop)
+  (
+    export TIBI_SERVER=http://localhost:18107 TIBI_TOKEN=$ct
+    raw=$(cd "$demo" && tibi up --no-copy --raw --private sunset.jpg)
+    term v0.2.1
+    note 'a private photo, asked for without a token: 404, and no cache may keep it'
+    say "curl -sI $raw | grep -iE '^(HTTP|cache-control)'"
+    blank
+    note 'its owner, right after: it opens'
+    say "curl -sI -H \"Authorization: Bearer \$TIBI_TOKEN\" $raw | grep -iE '^(HTTP|cache-control)'"
+  )
+  scene "{\"out\":\"$out/v0.2.1.png\",\"term\":\"$work/t/v0.2.1.txt\",\"title\":\"error answers are never cached\",\"width\":1100}"
 fi
 
 echo "{}]" >> "$scenes"

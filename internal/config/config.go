@@ -26,6 +26,7 @@ type Server struct {
 	ConvertHEIC       bool     `toml:"convert_heic"`
 	HEICConverter     string   `toml:"heic_converter"`
 	BlobDelivery      string   `toml:"blob_delivery"`
+	PublicMaxAge      int64    `toml:"public_max_age"` // seconds caches may keep a public item
 	CORSOrigins       []string `toml:"cors_origins"`
 	AllowedReferers   []string `toml:"allowed_referers"`
 	MaxItemBytesDay   int64    `toml:"max_item_bytes_per_day"`
@@ -69,6 +70,7 @@ func Default() Server {
 		ConvertHEIC:       true,
 		HEICConverter:     "auto",
 		BlobDelivery:      "proxy",
+		PublicMaxAge:      3600,
 		DefaultLocale:     "en",
 		RateLimit:         1200,
 		RateBurst:         200,
@@ -139,6 +141,9 @@ func (c *Server) Validate() error {
 		if !strings.Contains(c.HEICConverter, "/") {
 			return fmt.Errorf("config: heic_converter must be auto, vips, heif-convert, magick, off or a command path")
 		}
+	}
+	if c.PublicMaxAge < 0 {
+		return fmt.Errorf("config: public_max_age must be >= 0 (seconds)")
 	}
 	switch c.BlobDelivery {
 	case "proxy", "redirect":
@@ -223,6 +228,7 @@ func applyEnv(c *Server, getenv func(string) string) error {
 		"TIBI_MAX_UPLOAD_BYTES":    &c.MaxUploadBytes,
 		"TIBI_MAX_RESUMABLE_BYTES": &c.MaxResumableBytes,
 		"TIBI_MAX_TEXT_BYTES":      &c.MaxTextBytes,
+		"TIBI_PUBLIC_MAX_AGE":      &c.PublicMaxAge,
 	}
 	for k, p := range ints {
 		if v, ok := lookup(getenv, k); ok {

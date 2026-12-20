@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0 the API may change
 between minor versions, but the public URL scheme is frozen from 0.0.1.
 
+## [0.2.1] — Caches let go of private and deleted items
+
+![A private photo asked for without a token answers 404 with Cache-Control: no-store; its owner can open it right after](docs/screenshots/v0.2.1.png)
+
+### Fixed
+- Error answers (`404` and every other `4xx`/`5xx`) carry
+  `Cache-Control: no-store`. Before, a CDN or browser in front could keep the
+  `404` that a private item gives to someone without a token, and go on
+  answering `404` to its owner for hours; it could also keep the `404` of an
+  ID or short link that is used later.
+- API answers carry `Cache-Control: no-store`: they depend on the token.
+
+### Changed
+- A public item's file may be cached for an hour (new setting
+  `public_max_age`, in seconds), no longer for a year. A deleted item, or
+  one made private, used to stay visible in CDNs and browsers that had seen
+  it for up to a year; now for at most `public_max_age`. See
+  [DEPLOY.md](docs/DEPLOY.md#caches-and-cdns-public_max_age).
+
 ## [0.2.0] — Several users on one instance
 
 ![Adding a user with a quota and a token; each user's token lists only that user's items](docs/screenshots/v0.2.0.png)

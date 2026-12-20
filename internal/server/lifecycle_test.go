@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baojie/tibi/internal/config"
 	"github.com/baojie/tibi/internal/testutil"
 	"github.com/baojie/tibi/internal/testutil/testimg"
 )
@@ -617,4 +618,69 @@ func forkReq(t *testing.T, e *testutil.Env, tok, itemID, body string) (int, []by
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, b
+}
+
+// TestNoStoreErrors: a cache in front must never keep a 404 (a private item
+// would stay refused to its owner) or an answer that depends on the token.
+func TestNoStoreErrors(t *testing.T) {
+	e := testutil.New(t, nil)
+	tok := e.Token("t", "upload", "read_private")
+	priv := up(t, e, tok, "?visibility=private&filename=p.jpg", []byte("secret"))
+	pub := up(t, e, tok, "?filename=a.txt", []byte("public"))
+	check := func(what string, resp *http.Response, code int, cc string) {
+		t.Helper()
+		if resp.StatusCode != code || resp.Header.Get("Cache-Control") != cc {
+			t.Errorf("%s: %d %q, want %d %q", what, resp.StatusCode, resp.Header.Get("Cache-Control"), code, cc)
+		}
+	}
+	for _, u := range []string{priv.URL, priv.RawURL, priv.DownloadURL, e.Cfg.BaseURL + "/AAAAAAAA.jpg", e.Cfg.BaseURL + "/s/none"} {
+		resp, _ := getAs(t, u, "")
+		check(u+" without token", resp, 404, "no-store")
+	}
+	resp, _ := getAs(t, priv.RawURL, tok)
+	check("private raw with token", resp, 200, "private, no-store")
+	resp, _ = getAs(t, pub.RawURL, "")
+	check("public raw", resp, 200, "public, max-age=3600")
+	req, _ := http.NewRequest("GET", pub.RawURL, nil)
+	req.Header.Set("Range", "bytes=100-200")
+	rr, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr.Body.Close()
+	check("unsatisfiable range", rr, 416, "no-store")
+	resp, _ = getAs(t, e.Cfg.BaseURL+"/api/v1/whoami", tok)
+	check("whoami", resp, 200, "no-store")
+	resp, _ = getAs(t, e.Cfg.BaseURL+"/api/v1/items", "")
+	check("items without token", resp, 401, "no-store")
+}
+
+// TestPublicMaxAge: a public item is cached for public_max_age at most, so a
+// deleted or now-private item does not live on in caches for long.
+func TestPublicMaxAge(t *testing.T) {
+	for _, c := range []struct {
+		age   int64
+		query string
+		want  string
+	}{
+		{3600, "", "public, max-age=3600"},
+		{3600, "?expires=10m", "public, max-age=600"},
+		{600, "?expires=1h", "public, max-age=600"},
+		{86400, "", "public, max-age=86400"},
+		{0, "", "no-cache"},
+	} {
+		e := testutil.New(t, func(cfg *config.Server) { cfg.PublicMaxAge = c.age })
+		tok := e.Token("t")
+		it := up(t, e, tok, c.query, []byte("public"))
+		for _, u := range []string{it.RawURL, it.DownloadURL} {
+			resp, _ := getAs(t, u, "")
+			got := resp.Header.Get("Cache-Control")
+			if got == "public, max-age=601" && c.want == "public, max-age=600" {
+				got = c.want // the expiry is rounded up to the second
+			}
+			if got != c.want {
+				t.Errorf("public_max_age %d%s %s: %q, want %q", c.age, c.query, u, got, c.want)
+			}
+		}
+	}
 }

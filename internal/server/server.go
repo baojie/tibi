@@ -168,6 +168,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 	h.Set("Referrer-Policy", "no-referrer")
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		// API answers depend on the token; handlers that may be cached say so.
+		h.Set("Cache-Control", "no-store")
+	}
 	sw := &statusWriter{ResponseWriter: w, status: 200}
 	if !s.cors(sw, r) {
 		s.mux.ServeHTTP(sw, r)
@@ -184,9 +188,16 @@ type statusWriter struct {
 	wrote  bool
 }
 
+// WriteHeader marks every error answer no-store. Private, expired and
+// deleted items all answer 404; a cache in front (a CDN, a browser) that kept
+// the 404 of a private item would keep refusing it to its owner, and one that
+// kept a 404 for a slug or ID would hide what is uploaded under it later.
 func (w *statusWriter) WriteHeader(code int) {
 	if !w.wrote {
 		w.status, w.wrote = code, true
+		if code >= 400 {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
